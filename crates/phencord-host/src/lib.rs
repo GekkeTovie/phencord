@@ -24,6 +24,8 @@ pub(crate) mod rest_intercept;
 pub(crate) mod self_update;
 mod settings;
 #[cfg_attr(not(target_os = "windows"), forbid(unsafe_code))]
+pub(crate) mod sidebar_collapse;
+#[cfg_attr(not(target_os = "windows"), forbid(unsafe_code))]
 pub(crate) mod spotify;
 #[forbid(unsafe_code)] pub(crate) mod startup_timings;
 pub(crate) mod system_badge;
