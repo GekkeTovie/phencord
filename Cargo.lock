@@ -4582,6 +4582,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "phencord-plugin-channel-list-collapse"
+version = "0.3.14"
+dependencies = [
+ "phencord-sdk",
+ "serde_json",
+]
+
+[[package]]
 name = "phencord-plugin-character-counter"
 version = "0.3.15"
 dependencies = [

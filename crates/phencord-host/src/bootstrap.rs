@@ -377,6 +377,16 @@ pub(crate) fn bootstrap_entry() {
 
    // Phase 2 (synchronous, before Discord spawns UI threads): install native
    // User Settings & live ManaTheme hooks.
+   match crate::sidebar_collapse::install(base_live) {
+      Ok(summary) => {
+         log::info!("sidebar_collapse: {summary}");
+         health::set_subsystem("sidebar_collapse", HookState::Active, summary);
+      },
+      Err(e) => {
+         log::warn!("{e}");
+         health::set_subsystem("sidebar_collapse", HookState::Failed, e);
+      },
+   }
    match &report.settings {
       // SAFETY: `base_live`, `s`, and `report.gpui` were verified against the
       // live image.

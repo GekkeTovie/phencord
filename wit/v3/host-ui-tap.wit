@@ -43,6 +43,11 @@ interface host-ui-tap {
     /// Requires grant-v2::ui-tap-layout. Max 32 targets; auto-cleared on disable/trap.
     set-ui-targets: func(targets: list<ui-target>) -> result<_, host-error>;
 
+    /// Requires grant-v2::ui-tap-layout. Collapses the outer channel sidebar
+    /// column to the server rail while true, releasing its width to the chat.
+    /// The user's saved sidebar width is kept; auto-cleared on disable/trap.
+    set-sidebar-collapsed: func(collapsed: bool) -> result<_, host-error>;
+
     /// Requires grant-v2::ui-tap-text. Max 16 text scopes; auto-cleared on disable/trap.
     set-ui-text-scopes: func(scopes: list<ui-target>) -> result<_, host-error>;
 

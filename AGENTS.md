@@ -1,6 +1,6 @@
 # Phencord — Agent & Developer Guide
 
-Phencord is a cross-platform (`macOS arm64 + x86_64`, `Windows x86_64 + arm64`, `Linux x86_64 + arm64`) native Rust mod loader for **Discord Phoenix** (Discord's `Stable` channel, the only one that is supported since v0.3.13). It injects a thin native library (`libphencord.dylib` / `phencord.dll` / `libphencord.so`) into the GPUI-based Discord binary, delegates runtime logic to `phencord-host`, renders native Vencord-style Settings tabs directly inside Discord's GPUI tree, runs **141 built-in plugins** (native `FakeNitro` plus **140** sandboxed WebAssembly Component plugins via Wasmtime/Pulley64), applies `.theme.css` themes onto `ManaTheme`, and renders a zero-idle native wallpaper backdrop (Metal on macOS, Win32 on Windows).
+Phencord is a cross-platform (`macOS arm64 + x86_64`, `Windows x86_64 + arm64`, `Linux x86_64 + arm64`) native Rust mod loader for **Discord Phoenix** (Discord's `Stable` channel, the only one that is supported since v0.3.13). It injects a thin native library (`libphencord.dylib` / `phencord.dll` / `libphencord.so`) into the GPUI-based Discord binary, delegates runtime logic to `phencord-host`, renders native Vencord-style Settings tabs directly inside Discord's GPUI tree, runs **142 built-in plugins** (native `FakeNitro` plus **141** sandboxed WebAssembly Component plugins via Wasmtime/Pulley64), applies `.theme.css` themes onto `ManaTheme`, and renders a zero-idle native wallpaper backdrop (Metal on macOS, Win32 on Windows).
 
 > `CLAUDE.md` and `GEMINI.md` are symlinks to this file. Keep all repository-wide instructions here so every AI agent reads the exact same source of truth.
 
@@ -35,7 +35,7 @@ WASM plugin toolchain & SDK:
   phencord-sdk-abi-v2  (isolated wasm32 wit-bindgen bindings for phencord:plugin/plugin-v2@0.3.0)
   phencord-sdk-macros  (#[plugin], #[plugin_v2], #[derive(Settings)] proc-macros)
   wit/                 (WIT contracts: phencord-plugin.wit, wit/v2/, wit/v3/)
-  plugins/wasm/*       (140 sandboxed WebAssembly Component plugin crates)
+  plugins/wasm/*       (141 sandboxed WebAssembly Component plugin crates)
 ```
 
 ### Runtime Lifecycle Inside Discord Phoenix
@@ -49,7 +49,7 @@ WASM plugin toolchain & SDK:
    - `gpui/` builds native GPUI `RawDiv` / `Builder` / `Action` trees matching Discord's own column width and spacing (`builder_page.rs`): `Phencord` (top board in `page_board.rs`), `Plugins`, `Themes` (`page_gallery.rs` with top `Snow` section, cards, `Wallpaper`, `Theme files`, plus `file_img.rs`), `Updater` (`page_updater.rs`), `Backup & Restore`, and unified `680 pt` modal windows (`modal_window.rs`) for plugins, FakeNitro and themes.
    - `native_input/` captures OS keyboard input (macOS `NSEvent` monitor / Win32 hooks) strictly while an input field inside Phencord Settings is focused, enforces UTF-8 length caps, and blurs on outside capture-phase clicks, OS mouse-down clicks (without swallowing them, gated by `FOCUS_GEN` / `blur_if_unchanged`), Settings close, or tab switch.
 3. **Lazy Plugin System (`plugins/{api,fakenitro,wasm}/` + `crates/phencord-host/src/{plugin_bus,plugins,wasm_bridge,wasm_v2_io}/` + `phencord-wasm-host`):**
-   - **141 built-in plugins**: native `FakeNitro` plus **140** sandboxed WebAssembly Component plugins under `plugins/wasm/*` executed via Wasmtime/Pulley64 in `phencord-wasm-host` (supports `@0.1.0`, frozen `@0.2.0`, and `@0.3.0` WIT ABIs). Users can also drop in custom WASM plugins.
+   - **142 built-in plugins**: native `FakeNitro` plus **141** sandboxed WebAssembly Component plugins under `plugins/wasm/*` executed via Wasmtime/Pulley64 in `phencord-wasm-host` (supports `@0.1.0`, frozen `@0.2.0`, and `@0.3.0` WIT ABIs). Users can also drop in custom WASM plugins.
    - Plugins that Phoenix has no place for were removed, but settings files still name them. Never give an id from `REMOVED_IDS` (`crates/phencord-host/src/plugins/tests_inventory.rs`) to another plugin, or it starts switched on for these people.
    - `plugin_bus/` and `wasm_bridge/` dispatch events only to **enabled** plugins. Disabled plugins attach zero hooks and perform zero background work.
    - A plugin switched on later needs no restart: the Gateway observer and the hook on incoming messages are attached even while all plugins are off. `phencord-wasm-host/src/session/` keeps the `READY` and `READY_SUPPLEMENTAL` of every signed-in account and the member list that is open (`session/list.rs`), and `host/heard.rs` the last 400 messages Discord read, up to 1 MiB. (Not without plugin files, not in Safe Mode, and not on Linux, where the scanner does not find the observer.) A plugin that starts gets the accounts brought up to date (`Session::events()`), before anything else in its inbox, and then the messages through `on_incoming_message_v2`. Those are on the screen already, so its answer changes nothing, and `helpers::was_read_before` tells them from new ones. The changes themselves are never sent again, because plugins answer some of them with a notice or a request. Longer than 400 KB, `READY` reaches plugins as Discord itself splits it, with a `GUILD_CREATE` per server (`session/parts.rs`). A hook call does not wait until its plugin has read all of these, only for the server its message is from.
@@ -104,7 +104,7 @@ WASM plugin toolchain & SDK:
 | Path | Purpose |
 |---|---|
 | `wit/` | WIT contracts: `phencord-plugin.wit` (`@0.1.0`), `wit/v2/` (frozen `@0.2.0`), `wit/v3/` (`@0.3.0`) |
-| `plugins/wasm/*` | **140** built-in sandboxed WebAssembly Component plugin crates |
+| `plugins/wasm/*` | **141** built-in sandboxed WebAssembly Component plugin crates |
 | `plugins/fakenitro/` | Native `FakeNitro` implementation (`mod.rs`, `hooks.rs`, `incoming.rs`, `outgoing.rs`, `state.rs`, `verdict.rs`, `tests*.rs`) |
 | `plugins/api.rs` + `plugins/api/` | `NativePlugin` trait, `PluginSpec`, `PluginContext`, typed settings schema, per-plugin JSON store |
 | `themes/` | 12 built-in `.theme.css` files, wallpapers (`themes/backgrounds/`), and New Year decorations (`themes/decorations/new-year/`) embedded by `phencord-themes/src/built_in.rs`, plus starter `phencord-glass.theme.css` |

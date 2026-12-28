@@ -1,4 +1,4 @@
-//! Unit tests and CI entrypoint for the 141-plugin availability table.
+//! Unit tests and CI entrypoint for the 142-plugin availability table.
 
 #![forbid(unsafe_code)]
 
@@ -89,9 +89,9 @@ fn full_report_with_wave3() -> ScanReport {
 }
 
 #[test]
-fn catalog_matches_all_141_plugins_and_docs_promises() {
+fn catalog_matches_all_142_plugins_and_docs_promises() {
    let catalog = load_catalog_from(&repo_root()).expect("catalog must load");
-   assert_eq!(catalog.len(), 141);
+   assert_eq!(catalog.len(), 142);
    let count_for = |tid: &str| {
       catalog
          .iter()
@@ -102,8 +102,8 @@ fn catalog_matches_all_141_plugins_and_docs_promises() {
          })
          .count()
    };
-   assert_eq!(count_for("win-x64"), 141);
-   assert_eq!(count_for("osx-arm64"), 140);
+   assert_eq!(count_for("win-x64"), 142);
+   assert_eq!(count_for("osx-arm64"), 141);
    assert_eq!(count_for("osx-x64"), 69);
    assert_eq!(count_for("linux-x64"), 50);
 }
@@ -123,14 +123,14 @@ fn full_reports_satisfy_win_x64_and_osx_arm64_promises_and_catch_regressions() {
       (TARGETS[0], full.clone()),
       (TARGETS[1], mac.clone()),
    ]);
-   assert_eq!(table.plugin_count, 141);
+   assert_eq!(table.plugin_count, 142);
    assert!(
       table.promised_failures.is_empty(),
       "unexpected promised failures on full reports: {:?}",
       table.promised_failures
    );
-   assert_eq!(table.targets[0].works + table.targets[0].partly, 141);
-   assert_eq!(table.targets[1].works + table.targets[1].partly, 140);
+   assert_eq!(table.targets[0].works + table.targets[0].partly, 142);
+   assert_eq!(table.targets[1].works + table.targets[1].partly, 141);
    let xso = table
       .plugins
       .iter()
@@ -183,7 +183,7 @@ fn full_reports_satisfy_win_x64_and_osx_arm64_promises_and_catch_regressions() {
    // Markdown & JSON rendering round-trip cleanly.
    let json_text = render_json(&regressed).expect("json");
    let parsed: AvailabilityTable = serde_json::from_str(&json_text).expect("round-trip json");
-   assert_eq!(parsed.plugin_count, 141);
+   assert_eq!(parsed.plugin_count, 142);
    assert_eq!(parsed.promised_failures, regressed.promised_failures);
    let md = render_markdown(&regressed);
    assert!(md.contains("Promised plugins broken"));

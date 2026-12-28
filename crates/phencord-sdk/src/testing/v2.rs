@@ -79,6 +79,7 @@ pub struct MockHostV2 {
    pub url_intercept:           bool,
    pub url_confirm_policy:      Option<UrlConfirmPolicy>,
    pub ui_targets:              Vec<UiTarget>,
+   pub sidebar_collapsed:       bool,
    pub ui_text_scopes:          Vec<UiTarget>,
    pub notified_views:          Vec<u64>,
    pub menu_contributors:       Vec<MenuKind>,
