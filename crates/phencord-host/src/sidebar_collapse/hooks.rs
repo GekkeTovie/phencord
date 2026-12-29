@@ -160,6 +160,10 @@ pub(crate) fn flush() -> bool {
 #[cfg(test)]
 mod tests {
    use super::*;
+   use crate::wasm_v2_io::{
+      deferred::IO_DIRTY_SIDEBAR_COLLAPSE,
+      state as io,
+   };
 
    unsafe extern "C" fn real_width(_: *const c_void, _: *const c_void) -> f32 {
       312.5
@@ -179,9 +183,10 @@ mod tests {
 
    #[test]
    fn a_drag_saves_the_real_width_while_the_list_is_hidden() {
-      // Other tests switch plugins off, which stores `IS_HIDDEN` anew. They
-      // wait for this lock.
+      // Other tests switch plugins on and off, which stores `IS_HIDDEN` anew.
+      // They wait for this lock.
       let _nobody_else = state();
+      IS_HIDDEN.store(false, Ordering::Release);
       WIDTH.store(real_width as *const () as usize, Ordering::Release);
       END_DRAG.store(save as *const () as usize, Ordering::Release);
       let places = Places {
@@ -206,5 +211,24 @@ mod tests {
       assert_eq!(ask(), 73.0);
       IS_HIDDEN.store(false, Ordering::Release);
       assert_eq!(ask(), 312.5);
+   }
+
+   /// A plugin that has crashed cannot let go of the list itself.
+   #[test]
+   fn the_list_comes_back_when_its_plugin_is_switched_off() {
+      let _nobody_else = io::TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+      let is_flush_due = || io::dirty_io_flags_for_tests() & IO_DIRTY_SIDEBAR_COLLAPSE != 0;
+      io::reset_for_tests();
+      state().found();
+      assert!(set_collapsed("plugin", true));
+      assert!(state().is_hidden() && is_flush_due());
+
+      io::reset_for_tests();
+      io::revoke_plugin("plugin");
+      assert!(!state().is_hidden() && is_flush_due());
+
+      // Leaves no work behind for the tests that look at the same flags.
+      state().flush(|_| Ok(()));
+      io::reset_for_tests();
    }
 }
