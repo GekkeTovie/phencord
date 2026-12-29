@@ -207,14 +207,28 @@ fn build_arm64_fixture(opts: Arm64FixtureOpts) -> BuiltFixture {
       None
    };
 
-   // 4. `publish(workspace, window, app)`: calls `width`, `helper_a`,
-   //    `helper_b` (3 calls, no float sub/add) -> MUST NOT match `column`.
-   let publish_va = text_va + text.len() as u64;
-   starts.push(publish_va);
+   // 4. `publish` decoys:
+   //    - a 2-call `publish` (`width` + `helper_a`, no float subtract/border)
+   //    - a 3-call `publish` (`width` + `rail` + `helper_b` WITH float subtract
+   //      and `-1.0` border)
+   //    Neither may ever match `column`.
+   let publish_two_va = text_va + text.len() as u64;
+   starts.push(publish_two_va);
    push_words(&mut text, &[
-      arm64_bl(publish_va, width),
-      arm64_bl(publish_va + 4, helper_a),
-      arm64_bl(publish_va + 8, helper_b),
+      arm64_bl(publish_two_va, width),
+      arm64_bl(publish_two_va + 4, helper_a),
+      0xD65F_03C0,
+   ]);
+   let publish_three_va = text_va + text.len() as u64;
+   starts.push(publish_three_va);
+   push_words(&mut text, &[
+      arm64_bl(publish_three_va, width),
+      0x4EA0_1C08, // mov v8.16b, v0.16b
+      arm64_bl(publish_three_va + 8, rail),
+      0x1E20_3900,             // fsub s0, s8, s0
+      arm64_fmov_imm(1, 0xF0), // fmov s1, #-1.0
+      0x1E21_2800,             // fadd s0, s0, s1
+      arm64_bl(publish_three_va + 24, helper_b),
       0xD65F_03C0,
    ]);
 
