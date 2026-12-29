@@ -133,7 +133,7 @@ The list was written from the code of each plugin and checked against Discord 2.
 | Plugin | What it does | Windows | Apple Silicon | Intel Mac | Linux |
 |---|---|:--:|:--:|:--:|:--:|
 | **BetterFolders** | Closes the other server folders when you open one. *There is no separate folder sidebar.* | ✓ | ✓ | ✓ | ✓ |
-| **ChannelListCollapse** | Collapses the channel list of a server with a button or a shortcut, and remembers it for each server *Collapses the whole sidebar to the server rail on Windows; on an Apple Silicon Mac it hides only the channel list.* | ✓ | part | - | - |
+| **ChannelListCollapse** | Collapses the channel list of a server with a button or a shortcut, and remembers it for each server | ✓ | ✓ | - | - |
 | **ForceOwnerCrown** | Shows the owner's gold crown in the member list of servers where Discord leaves it out. *Discord does so where administrators have a group of their own in the list.* | ✓ | ✓ | - | - |
 | **KeepCurrentChannel** | Reopens your last channel when Discord starts or you switch accounts | ✓ | ✓ | - | - |
 | **MemberCount** | Shows how many members a server has, are online and in voice above the member list, and counts in the tooltip of its icon. *Knows who is online once you have opened the server.* | ✓ | ✓ | - | - |
