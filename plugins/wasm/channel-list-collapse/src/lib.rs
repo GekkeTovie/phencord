@@ -41,8 +41,8 @@ pub const MAX_COLLAPSED_GUILDS: usize = 512;
 
 /// Element ids Discord Phoenix gives the parts of the workspace: the chat
 /// header where the toggle button sits, the channel list of the active server
-/// (whose numeric id is the server id), the direct message list, the resize
-/// handle and the user panel.
+/// (whose numeric id is the server id), the lists that take its place in direct
+/// messages, Favorites and Discover, the resize handle and the user panel.
 ///
 /// `sidebar-nav` and `channels`, the parents of the channel list, are left out
 /// on purpose. Discord does not lay out what is inside a hidden element, so
@@ -50,6 +50,8 @@ pub const MAX_COLLAPSED_GUILDS: usize = 512;
 pub const CHANNEL_HEADER_ID: &str = "channel-header";
 pub const CHANNEL_LIST_BOX_ID: &str = "channel-list-box";
 pub const DM_LIST_BOX_ID: &str = "dm-list-box";
+pub const FAVORITES_LIST_BOX_ID: &str = "favorites-list-box";
+pub const DISCOVER_NAV_ID: &str = "discover-nav";
 pub const CHANNEL_SIDEBAR_ID: &str = "channel-sidebar-resize";
 pub const USER_PANELS_HOST_ID: &str = "user-panels-host";
 
@@ -57,8 +59,10 @@ pub const USER_PANELS_HOST_ID: &str = "user-panels-host";
 const TARGET_HEADER: u16 = 0;
 const TARGET_CHANNEL_LIST: u16 = 1;
 const TARGET_DM_LIST: u16 = 2;
-const TARGET_CHANNEL_SIDEBAR: u16 = 3;
-const TARGET_USER_PANELS_HOST: u16 = 4;
+const TARGET_FAVORITES_LIST: u16 = 3;
+const TARGET_DISCOVER_NAV: u16 = 4;
+const TARGET_CHANNEL_SIDEBAR: u16 = 5;
+const TARGET_USER_PANELS_HOST: u16 = 6;
 
 #[derive(Clone, Debug, PartialEq, Eq, Settings)]
 pub struct ChannelListCollapseSettings {
@@ -101,6 +105,8 @@ pub fn collapse_targets() -> Vec<UiTarget> {
       UiTarget::Leaf(UiLeafTarget::IdOrAutomation(CHANNEL_HEADER_ID.to_owned())),
       UiTarget::Leaf(UiLeafTarget::Id(CHANNEL_LIST_BOX_ID.to_owned())),
       UiTarget::Leaf(UiLeafTarget::Id(DM_LIST_BOX_ID.to_owned())),
+      UiTarget::Leaf(UiLeafTarget::Id(FAVORITES_LIST_BOX_ID.to_owned())),
+      UiTarget::Leaf(UiLeafTarget::Id(DISCOVER_NAV_ID.to_owned())),
       UiTarget::Leaf(UiLeafTarget::Id(CHANNEL_SIDEBAR_ID.to_owned())),
       UiTarget::Leaf(UiLeafTarget::Id(USER_PANELS_HOST_ID.to_owned())),
    ]
@@ -200,8 +206,8 @@ pub struct ChannelListCollapse {
    hydrated:       bool,
    /// Servers whose channel list is collapsed by hand.
    collapsed:      BTreeSet<String>,
-   /// The server whose channel list is on screen, `None` in direct messages
-   /// or before any server is open.
+   /// The server whose channel list is on screen, `None` when another list is
+   /// there or before any server is open.
    active_guild:   Option<String>,
    /// Last collapse state sent to the host layout library.
    host_collapsed: bool,
@@ -416,7 +422,7 @@ impl PluginV2 for ChannelListCollapse {
             }
             self.hide_ops(node, cx.settings())
          },
-         TARGET_DM_LIST => {
+         TARGET_DM_LIST | TARGET_FAVORITES_LIST | TARGET_DISCOVER_NAV => {
             if self.active_guild.is_some() {
                self.active_guild = None;
                self.sync_host_collapse(cx);

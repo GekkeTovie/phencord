@@ -47,19 +47,27 @@ fn open_server(h: &mut TestHarnessV2<ChannelListCollapse>, guild: u64) -> bool {
    !ops.is_empty()
 }
 
+/// The lists that Discord shows in place of the channel list of a server.
+const OTHER_LISTS: [(&str, u16); 3] = [
+   (DM_LIST_BOX_ID, TARGET_DM_LIST),
+   (FAVORITES_LIST_BOX_ID, TARGET_FAVORITES_LIST),
+   (DISCOVER_NAV_ID, TARGET_DISCOVER_NAV),
+];
+
+fn open_list(h: &mut TestHarnessV2<ChannelListCollapse>, (id, target): (&str, u16)) {
+   assert!(h.dispatch_ui(&node(id, None, target)).is_empty());
+}
+
 fn open_dms(h: &mut TestHarnessV2<ChannelListCollapse>) {
-   assert!(
-      h.dispatch_ui(&node(DM_LIST_BOX_ID, None, TARGET_DM_LIST))
-         .is_empty()
-   );
+   open_list(h, OTHER_LISTS[0]);
 }
 
 fn header_ops(h: &mut TestHarnessV2<ChannelListCollapse>) -> Vec<UiOp> {
    h.dispatch_ui(&node(CHANNEL_HEADER_ID, None, TARGET_HEADER))
 }
 
-/// Whether the channel list of the open server hides itself. There is none in
-/// direct messages.
+/// Whether the channel list of the open server hides itself. There is none
+/// when another list is open.
 fn list_hidden(h: &mut TestHarnessV2<ChannelListCollapse>) -> bool {
    let open = h.plugin().active_guild().map(|id| id.parse().unwrap());
    open.is_some_and(|guild| open_server(h, guild))
@@ -133,6 +141,8 @@ fn manifest_matches_catalog() {
       UiTarget::Leaf(UiLeafTarget::IdOrAutomation(CHANNEL_HEADER_ID.to_owned())),
       UiTarget::Leaf(UiLeafTarget::Id(CHANNEL_LIST_BOX_ID.to_owned())),
       UiTarget::Leaf(UiLeafTarget::Id(DM_LIST_BOX_ID.to_owned())),
+      UiTarget::Leaf(UiLeafTarget::Id(FAVORITES_LIST_BOX_ID.to_owned())),
+      UiTarget::Leaf(UiLeafTarget::Id(DISCOVER_NAV_ID.to_owned())),
       UiTarget::Leaf(UiLeafTarget::Id(CHANNEL_SIDEBAR_ID.to_owned())),
       UiTarget::Leaf(UiLeafTarget::Id(USER_PANELS_HOST_ID.to_owned())),
    ]);
@@ -311,18 +321,29 @@ fn the_shortcut_toggles_and_other_keys_do_not() {
 }
 
 #[test]
-fn direct_messages_are_not_collapsed() {
-   let mut h = TestHarnessV2::<ChannelListCollapse>::new();
-   h.enable().unwrap();
-   open_server(&mut h, OWLS);
-   h.dispatch_ui_action(&toggle_action());
-   assert_host_collapsed(&mut h);
+fn only_the_list_of_a_server_is_collapsed() {
+   for list in OTHER_LISTS {
+      let mut h = TestHarnessV2::<ChannelListCollapse>::new();
+      h.enable().unwrap();
+      open_server(&mut h, OWLS);
+      h.dispatch_ui_action(&toggle_action());
+      assert_host_collapsed(&mut h);
 
-   open_dms(&mut h);
-   assert_fully_open(&mut h);
-   assert!(header_ops(&mut h).is_empty());
-   h.dispatch_ui_action(&toggle_action());
-   assert_fully_open(&mut h);
+      open_list(&mut h, list);
+      assert_fully_open(&mut h);
+      assert!(header_ops(&mut h).is_empty(), "{list:?}");
+      // Neither the button nor the shortcut reach the server that was open
+      // before.
+      h.dispatch_ui_action(&toggle_action());
+      h.dispatch_keybind(&KeybindEvent {
+         chord:         chord_for("ctrl-shift-backspace").unwrap(),
+         gesture_token: 1,
+      });
+      assert_fully_open(&mut h);
+      assert!(h.plugin().is_collapsed(OWLS_ID), "{list:?}");
+      open_server(&mut h, OWLS);
+      assert_host_collapsed(&mut h);
+   }
 }
 
 #[test]
