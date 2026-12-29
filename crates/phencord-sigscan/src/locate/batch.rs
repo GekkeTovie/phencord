@@ -521,6 +521,7 @@ pub fn locate_all(img: &BinaryImage<'_>) -> ScanReport {
       }),
       actions,
       menus,
+      sidebar_collapse: locate_plugins::locate_sidebar_collapse(img),
    }
 }
 

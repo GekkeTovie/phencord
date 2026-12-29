@@ -68,6 +68,9 @@ impl HostApiV2 for MockHostV2 {
    }
    fn set_sidebar_collapsed(&mut self, collapsed: bool) -> Result<(), HostError> {
       self.require_v2(GrantV2::UiTapLayout, "set_sidebar_collapsed")?;
+      if self.sidebar_collapse_unavailable {
+         return Err(HostError::Unavailable);
+      }
       self.sidebar_collapsed = collapsed;
       Ok(())
    }

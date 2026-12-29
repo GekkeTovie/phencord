@@ -4586,7 +4586,6 @@ name = "phencord-plugin-channel-list-collapse"
 version = "0.3.14"
 dependencies = [
  "phencord-sdk",
- "serde_json",
 ]
 
 [[package]]

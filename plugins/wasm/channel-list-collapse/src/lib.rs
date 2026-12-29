@@ -273,17 +273,21 @@ impl ChannelListCollapse {
    }
 
    /// Whether the matched node must be hidden in the current state.
+   ///
+   /// The whole sidebar column is hidden only when the host layout collapse
+   /// is active. Without it (other platforms, an unknown Discord build) only
+   /// the channel list hides, so the user panel and controls stay visible.
    fn hides(&self, node: &UiNodeSnapshot, settings: &ChannelListCollapseSettings) -> bool {
       if !self.active_is_collapsed() {
          return false;
       }
-      matches!(
-         (node.matched_target_idx, settings.collapse_target.as_str()),
-         (
-            TARGET_SIDEBAR | TARGET_CHANNEL_SIDEBAR | TARGET_USER_PANELS_HOST,
-            "sidebar"
-         ) | (TARGET_CHANNELS, "channels")
-      )
+      match node.matched_target_idx {
+         TARGET_CHANNELS => true,
+         TARGET_SIDEBAR | TARGET_CHANNEL_SIDEBAR | TARGET_USER_PANELS_HOST => {
+            settings.collapse_target == "sidebar" && self.host_collapsed
+         },
+         _ => false,
+      }
    }
 
    pub fn apply_enable(
