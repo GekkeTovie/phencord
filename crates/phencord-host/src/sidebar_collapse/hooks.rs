@@ -29,9 +29,10 @@ use super::state::{
    width_to_tell,
 };
 
-type WidthFn = unsafe extern "C" fn(*const c_void, *const c_void) -> f32;
-type EndDragFn = unsafe extern "C" fn(*const c_void, *const c_void);
-type RailFn = unsafe extern "C" fn() -> f32;
+// All three can panic, and Discord may want to catch that further up.
+type WidthFn = unsafe extern "C-unwind" fn(*const c_void, *const c_void) -> f32;
+type EndDragFn = unsafe extern "C-unwind" fn(*const c_void, *const c_void);
+type RailFn = unsafe extern "C-unwind" fn() -> f32;
 
 /// Where the functions are in the running Discord.
 struct Places {
@@ -55,7 +56,26 @@ thread_local! {
    static IS_SAVING: Cell<bool> = const { Cell::new(false) };
 }
 
-unsafe extern "C" fn width(workspace: *const c_void, app: *const c_void) -> f32 {
+/// `end_drag` is running on this thread while this lives, also when it panics.
+struct Saving {
+   before: bool,
+}
+
+impl Saving {
+   fn start() -> Self {
+      Self {
+         before: IS_SAVING.replace(true),
+      }
+   }
+}
+
+impl Drop for Saving {
+   fn drop(&mut self) {
+      IS_SAVING.set(self.before);
+   }
+}
+
+unsafe extern "C-unwind" fn width(workspace: *const c_void, app: *const c_void) -> f32 {
    width_to_tell(
       IS_HIDDEN.load(Ordering::Acquire),
       IS_SAVING.get(),
@@ -77,12 +97,11 @@ fn width_without_list() -> f32 {
    })
 }
 
-unsafe extern "C" fn end_drag(workspace: *const c_void, cx: *const c_void) {
-   let before = IS_SAVING.replace(true);
+unsafe extern "C-unwind" fn end_drag(workspace: *const c_void, cx: *const c_void) {
+   let _saving = Saving::start();
    let original = END_DRAG.load(Ordering::Acquire);
    // SAFETY: as in `width`.
    unsafe { transmute::<usize, EndDragFn>(original)(workspace, cx) };
-   IS_SAVING.set(before);
 }
 
 fn attach(target: Target) -> Result<(), HookError> {
@@ -165,20 +184,24 @@ mod tests {
       state as io,
    };
 
-   unsafe extern "C" fn real_width(_: *const c_void, _: *const c_void) -> f32 {
+   unsafe extern "C-unwind" fn real_width(_: *const c_void, _: *const c_void) -> f32 {
       312.5
    }
 
-   unsafe extern "C" fn rail() -> f32 {
+   unsafe extern "C-unwind" fn rail() -> f32 {
       72.0
    }
 
    static SAVED: Mutex<Option<f32>> = Mutex::new(None);
 
    /// Asks for the width like Discord's own one, through the hook.
-   unsafe extern "C" fn save(workspace: *const c_void, app: *const c_void) {
+   unsafe extern "C-unwind" fn save(workspace: *const c_void, app: *const c_void) {
       // SAFETY: `WIDTH` leads to `real_width` in this test.
       *SAVED.lock().unwrap() = Some(unsafe { width(workspace, app) });
+   }
+
+   unsafe extern "C-unwind" fn panic(_: *const c_void, _: *const c_void) {
+      panic!("the entity is in use");
    }
 
    #[test]
@@ -208,6 +231,11 @@ mod tests {
       assert_eq!(ask(), 73.0);
       drag();
       assert_eq!(*SAVED.lock().unwrap(), Some(312.5));
+      assert_eq!(ask(), 73.0);
+
+      // A panic of Discord goes on through the hook and leaves nothing behind.
+      END_DRAG.store(panic as *const () as usize, Ordering::Release);
+      assert!(std::panic::catch_unwind(drag).is_err());
       assert_eq!(ask(), 73.0);
       IS_HIDDEN.store(false, Ordering::Release);
       assert_eq!(ask(), 312.5);
