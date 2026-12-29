@@ -176,9 +176,15 @@ impl TargetPlatform {
    }
 
    /// Whether the host sidebar collapse layout hooks exist on this target
-   /// (Windows x64 only).
+   /// (macOS and Windows, x64 and arm64).
    pub const fn has_sidebar_collapse_layout(self) -> bool {
-      matches!((self.os, self.arch), (TargetOs::Windows, TargetArch::X64))
+      matches!(
+         (self.os, self.arch),
+         (
+            TargetOs::Windows | TargetOs::MacOs,
+            TargetArch::X64 | TargetArch::Arm64
+         )
+      )
    }
 
    /// Human-readable OS + architecture name for architecture-gated rules.
@@ -276,6 +282,7 @@ const WASM_AVAILABILITY: &[(&str, HookCaps)] = &[
    ),
    ("betterGifPicker", HookCaps::NONE),
    ("betterRoleContext", HookCaps::NONE),
+   ("channelListCollapse", HookCaps::UI),
    ("colorSighted", HookCaps::NONE),
    ("customIdle", HookCaps::NONE),
    ("dontRoundMyTimestamps", HookCaps::NONE),

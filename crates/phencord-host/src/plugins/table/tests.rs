@@ -198,19 +198,74 @@ fn channel_list_collapse_is_partly_without_host_sidebar_collapse() {
       .iter()
       .find(|p| p.id == "channelListCollapse")
       .expect("channelListCollapse row");
-   let mut report = full_report_with_wave3();
-   let status = |report: &ScanReport, platform: TargetPlatform| {
+   let eval = |report: &ScanReport, platform: TargetPlatform| {
       let scan = ScanAvailability::from_report(report);
-      match evaluate_plugin(plugin, platform, &scan, &ExtraScan::from_report(report)) {
-         PluginStatus::Works => "works",
-         PluginStatus::Partly { .. } => "partly",
-         PluginStatus::Broken { .. } => "broken",
-      }
+      evaluate_plugin(plugin, platform, &scan, &ExtraScan::from_report(report))
    };
-   assert_eq!(status(&report, TargetPlatform::WINDOWS_X64), "works");
-   assert_eq!(status(&report, TargetPlatform::MACOS_ARM64), "partly");
-   report.sidebar_collapse = Err("signature not found".to_owned());
-   assert_eq!(status(&report, TargetPlatform::WINDOWS_X64), "partly");
+
+   let report = full_report_with_wave3();
+   assert_eq!(
+      eval(&report, TargetPlatform::WINDOWS_X64),
+      PluginStatus::Works
+   );
+   assert_eq!(
+      eval(&report, TargetPlatform::MACOS_ARM64),
+      PluginStatus::Works
+   );
+   assert!(matches!(
+      eval(&report, TargetPlatform::LINUX_X64),
+      PluginStatus::Broken { .. }
+   ));
+
+   // Without `sidebar_collapse` scan results, both Windows x64 and macOS arm64
+   // degrade to `Partly` with a single (non-duplicated) limitation sentence.
+   let mut no_collapse = report.clone();
+   no_collapse.sidebar_collapse = Err("signature not found".to_owned());
+   for platform in [TargetPlatform::WINDOWS_X64, TargetPlatform::MACOS_ARM64] {
+      match eval(&no_collapse, platform) {
+         PluginStatus::Partly { reason } => {
+            assert_eq!(
+               reason
+                  .matches("only the channel list itself is hidden")
+                  .count(),
+               1,
+               "{platform:?}: expected single limitation sentence, got: {reason}"
+            );
+         },
+         other => panic!("{platform:?}: expected Partly without sidebar_collapse, got {other:?}"),
+      }
+   }
+
+   // Without `gpui.style.display`, `UiOp::Hide` cannot work -> `Broken`.
+   let mut no_display = report.clone();
+   no_display
+      .gpui
+      .as_mut()
+      .unwrap()
+      .style
+      .as_mut()
+      .unwrap()
+      .display = None;
+   for platform in [TargetPlatform::WINDOWS_X64, TargetPlatform::MACOS_ARM64] {
+      assert!(
+         matches!(eval(&no_display, platform), PluginStatus::Broken { .. }),
+         "{platform:?}: expected Broken without gpui.style.display"
+      );
+   }
+
+   // Intel Mac lacks `gpui.ui_tap` and Windows arm64 lacks `gpui`.
+   let mut no_ui_tap = report.clone();
+   no_ui_tap.gpui.as_mut().unwrap().div_interactivity_rva = None;
+   assert!(matches!(
+      eval(&no_ui_tap, TargetPlatform::MACOS_X64),
+      PluginStatus::Broken { .. }
+   ));
+   let mut no_gpui = report;
+   no_gpui.gpui = Err("gpui missing".to_owned());
+   assert!(matches!(
+      eval(&no_gpui, TargetPlatform::WINDOWS_ARM64),
+      PluginStatus::Broken { .. }
+   ));
 }
 
 /// Takes away the places in Discord that a grant of a plugin stands for.
