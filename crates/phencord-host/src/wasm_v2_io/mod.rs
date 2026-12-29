@@ -21,7 +21,7 @@ pub(crate) mod ui_table;
 
 #[cfg(test)] mod tests;
 
-/// Marks the deferred sidebar collapse hook attach / redraw as pending.
+/// `sidebar_collapse` has hooks to attach or a window to draw again.
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 pub(crate) fn mark_sidebar_collapse_dirty() {
    deferred::mark_io_dirty(deferred::IO_DIRTY_SIDEBAR_COLLAPSE);

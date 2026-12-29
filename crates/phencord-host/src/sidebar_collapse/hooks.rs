@@ -1,0 +1,210 @@
+//! The hooks on Discord's own functions.
+
+use std::{
+   cell::Cell,
+   ffi::c_void,
+   mem::transmute,
+   sync::{
+      Mutex,
+      MutexGuard,
+      OnceLock,
+      PoisonError,
+      atomic::{
+         AtomicBool,
+         AtomicUsize,
+         Ordering,
+      },
+   },
+};
+
+use phencord_hook::{
+   HookError,
+   InlineHook,
+};
+use phencord_sigscan::SidebarCollapseSigs;
+
+use super::state::{
+   State,
+   Target,
+   width_to_tell,
+};
+
+type WidthFn = unsafe extern "C" fn(*const c_void, *const c_void) -> f32;
+type EndDragFn = unsafe extern "C" fn(*const c_void, *const c_void);
+type RailFn = unsafe extern "C" fn() -> f32;
+
+/// Where the functions are in the running Discord.
+struct Places {
+   width:    usize,
+   end_drag: usize,
+   /// Tells how wide the server rail is.
+   rail:     usize,
+   /// Lies between the rail and the list.
+   border:   f32,
+}
+
+static PLACES: OnceLock<Places> = OnceLock::new();
+static STATE: Mutex<State> = Mutex::new(State::new());
+/// [`State::is_hidden`] for the thread that draws.
+static IS_HIDDEN: AtomicBool = AtomicBool::new(false);
+static WIDTH: AtomicUsize = AtomicUsize::new(0);
+static END_DRAG: AtomicUsize = AtomicUsize::new(0);
+
+thread_local! {
+   /// `end_drag` is running on this thread.
+   static IS_SAVING: Cell<bool> = const { Cell::new(false) };
+}
+
+unsafe extern "C" fn width(workspace: *const c_void, app: *const c_void) -> f32 {
+   width_to_tell(
+      IS_HIDDEN.load(Ordering::Acquire),
+      IS_SAVING.get(),
+      width_without_list,
+      || {
+         let original = WIDTH.load(Ordering::Acquire);
+         // SAFETY: `attach_into` stores the way to the original before anybody
+         // can get here, and the arguments are the caller's own.
+         unsafe { transmute::<usize, WidthFn>(original)(workspace, app) }
+      },
+   )
+}
+
+fn width_without_list() -> f32 {
+   PLACES.get().map_or(0.0, |places| {
+      // SAFETY: the scanner read in `column` that this function is called
+      // without arguments and what it answers is taken off the width.
+      unsafe { transmute::<usize, RailFn>(places.rail)() + places.border }
+   })
+}
+
+unsafe extern "C" fn end_drag(workspace: *const c_void, cx: *const c_void) {
+   let before = IS_SAVING.replace(true);
+   let original = END_DRAG.load(Ordering::Acquire);
+   // SAFETY: as in `width`.
+   unsafe { transmute::<usize, EndDragFn>(original)(workspace, cx) };
+   IS_SAVING.set(before);
+}
+
+fn attach(target: Target) -> Result<(), HookError> {
+   let places = PLACES.get().ok_or(HookError::InvalidTarget { addr: 0 })?;
+   let (at, detour, original) = match target {
+      Target::EndDrag => (places.end_drag, end_drag as *const () as usize, &END_DRAG),
+      Target::Width => (places.width, width as *const () as usize, &WIDTH),
+   };
+   // SAFETY: the scanner found this function in the running Discord by who
+   // calls it and what it does, and the detour has the same arguments and the
+   // same result.
+   unsafe { InlineHook::attach_into(at, detour, original) }?.leak();
+   Ok(())
+}
+
+fn state() -> MutexGuard<'static, State> {
+   STATE.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Tells the thread that draws, and asks for a [`flush`] when there is
+/// something to do.
+fn publish(state: &State) {
+   IS_HIDDEN.store(state.is_hidden(), Ordering::Release);
+   if state.has_work() {
+      crate::wasm_v2_io::mark_sidebar_collapse_dirty();
+   }
+}
+
+pub(crate) fn init(base: usize, sigs: &SidebarCollapseSigs) {
+   let at = |rva: u64| base.wrapping_add(rva as usize);
+   let places = Places {
+      width:    at(sigs.width_rva),
+      end_drag: at(sigs.end_drag_rva),
+      rail:     at(sigs.rail_rva),
+      border:   sigs.border,
+   };
+   if PLACES.set(places).is_ok() {
+      state().found();
+   }
+}
+
+/// Hides the channel list for `plugin`, or shows it again. Returns `false` when
+/// that is not possible in this Discord. Any call asks for the hooks, so a
+/// plugin that asks when it is switched on knows before the first click.
+pub(crate) fn set_collapsed(plugin: &str, collapsed: bool) -> bool {
+   let mut state = state();
+   let is_possible = state.set(plugin, collapsed);
+   publish(&state);
+   is_possible
+}
+
+/// `plugin` was switched off.
+pub(crate) fn clear_plugin(plugin: &str) {
+   let mut state = state();
+   state.forget(plugin);
+   publish(&state);
+}
+
+/// Attaches the hooks that a plugin waits for. Returns whether the window has
+/// to be drawn again. Other threads stop for a moment meanwhile, so the caller
+/// must not hold the lock of the WASM bridge.
+#[cfg_attr(test, allow(dead_code))]
+pub(crate) fn flush() -> bool {
+   let mut state = state();
+   let flushed = state.flush(attach);
+   publish(&state);
+   drop(state);
+   if let Some((hooks, detail)) = flushed.news {
+      log::info!("sidebar_collapse: {detail}");
+      phencord_common::health::set_subsystem("sidebar_collapse", hooks, detail);
+   }
+   flushed.redraw
+}
+
+#[cfg(test)]
+mod tests {
+   use super::*;
+
+   unsafe extern "C" fn real_width(_: *const c_void, _: *const c_void) -> f32 {
+      312.5
+   }
+
+   unsafe extern "C" fn rail() -> f32 {
+      72.0
+   }
+
+   static SAVED: Mutex<Option<f32>> = Mutex::new(None);
+
+   /// Asks for the width like Discord's own one, through the hook.
+   unsafe extern "C" fn save(workspace: *const c_void, app: *const c_void) {
+      // SAFETY: `WIDTH` leads to `real_width` in this test.
+      *SAVED.lock().unwrap() = Some(unsafe { width(workspace, app) });
+   }
+
+   #[test]
+   fn a_drag_saves_the_real_width_while_the_list_is_hidden() {
+      // Other tests switch plugins off, which stores `IS_HIDDEN` anew. They
+      // wait for this lock.
+      let _nobody_else = state();
+      WIDTH.store(real_width as *const () as usize, Ordering::Release);
+      END_DRAG.store(save as *const () as usize, Ordering::Release);
+      let places = Places {
+         width:    0,
+         end_drag: 0,
+         rail:     rail as *const () as usize,
+         border:   1.0,
+      };
+      assert!(PLACES.set(places).is_ok());
+      let nothing = std::ptr::null();
+      // SAFETY: both ways lead to the functions above, which do not look at
+      // their arguments.
+      let ask = || unsafe { width(nothing, nothing) };
+      // SAFETY: the same.
+      let drag = || unsafe { end_drag(nothing, nothing) };
+
+      assert_eq!(ask(), 312.5);
+      IS_HIDDEN.store(true, Ordering::Release);
+      assert_eq!(ask(), 73.0);
+      drag();
+      assert_eq!(*SAVED.lock().unwrap(), Some(312.5));
+      assert_eq!(ask(), 73.0);
+      IS_HIDDEN.store(false, Ordering::Release);
+      assert_eq!(ask(), 312.5);
+   }
+}

@@ -21,6 +21,7 @@ pub(crate) const IO_DIRTY_MENUS_P2: u8 = 1 << 3;
 pub(crate) const IO_DIRTY_BUS_RESYNC: u8 = 1 << 4;
 pub(crate) const IO_DIRTY_REST_SYNC: u8 = 1 << 5;
 pub(crate) const IO_DIRTY_MENUS_EXPR_PICKER: u8 = 1 << 6;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 pub(crate) const IO_DIRTY_SIDEBAR_COLLAPSE: u8 = 1 << 7;
 
 static DEFERRED_IO_DIRTY: AtomicU8 = AtomicU8::new(0);
@@ -81,18 +82,13 @@ pub(crate) fn flush_deferred_io_side_effects() {
          crate::plugins::api::HookCaps::UI,
       ));
    }
-   #[cfg_attr(test, allow(unused_mut))]
-   let mut need_ui_refresh = (dirty & IO_DIRTY_UI_REFRESH) != 0;
-   #[cfg(not(test))]
-   if (dirty & IO_DIRTY_SIDEBAR_COLLAPSE) != 0 {
-      if crate::sidebar_collapse::flush_pending() {
-         need_ui_refresh = true;
-      }
-      if crate::sidebar_collapse::has_pending() {
-         mark_io_dirty(IO_DIRTY_SIDEBAR_COLLAPSE);
-      }
-   }
-   if need_ui_refresh {
+   #[cfg(all(not(test), any(target_os = "macos", target_os = "windows")))]
+   let dirty = if (dirty & IO_DIRTY_SIDEBAR_COLLAPSE) != 0 && crate::sidebar_collapse::flush() {
+      dirty | IO_DIRTY_UI_REFRESH
+   } else {
+      dirty
+   };
+   if (dirty & IO_DIRTY_UI_REFRESH) != 0 {
       #[cfg(not(test))]
       crate::ui_tap::request_refresh();
    }
