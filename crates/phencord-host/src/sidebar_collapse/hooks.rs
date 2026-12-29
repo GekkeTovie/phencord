@@ -15,6 +15,7 @@ use std::{
          Ordering,
       },
    },
+   time::Instant,
 };
 
 use phencord_hook::{
@@ -166,7 +167,7 @@ pub(crate) fn clear_plugin(plugin: &str) {
 #[cfg_attr(test, allow(dead_code))]
 pub(crate) fn flush() -> bool {
    let mut state = state();
-   let flushed = state.flush(attach);
+   let flushed = state.flush(Instant::now(), attach);
    publish(&state);
    drop(state);
    if let Some((hooks, detail)) = flushed.news {
@@ -250,11 +251,11 @@ mod tests {
       state().found();
       assert!(!set_collapsed("plugin", true), "without the hooks");
       assert!(is_flush_due());
-      state().flush(|_| Ok(()));
+      state().flush(Instant::now(), |_| Ok(()));
       assert!(set_collapsed("plugin", true));
       assert!(state().is_hidden());
 
-      state().flush(|_| Ok(()));
+      state().flush(Instant::now(), |_| Ok(()));
       io::reset_for_tests();
       io::revoke_plugin("plugin");
       assert!(!state().is_hidden() && is_flush_due());

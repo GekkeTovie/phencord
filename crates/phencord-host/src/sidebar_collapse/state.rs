@@ -1,9 +1,17 @@
 //! Which plugins want the channel list hidden, and how far the hooks are.
 
-use std::collections::BTreeMap;
+use std::{
+   collections::BTreeMap,
+   time::{
+      Duration,
+      Instant,
+   },
+};
 
 use phencord_common::health::HookState;
 use phencord_hook::HookError;
+
+use crate::plugin_bus::retry::RETRY_DELAYS_MS;
 
 /// What the hook on `width` answers. Whoever saves the width hears the real
 /// one, or the list would stay narrow without the plugin.
@@ -32,8 +40,12 @@ enum Hooks {
    Nowhere,
    /// No plugin has asked yet.
    Unused,
-   /// The next [`State::flush`] attaches them.
-   Wanted,
+   /// A [`State::flush`] attaches them, not before that time when a function
+   /// was busy the last time.
+   Wanted {
+      tries:      usize,
+      not_before: Option<Instant>,
+   },
    Attached,
    /// They cannot be attached, and trying again does not help.
    Failed,
@@ -79,15 +91,23 @@ impl State {
    }
 
    pub(super) fn has_work(&self) -> bool {
-      self.hooks == Hooks::Wanted || self.needs_redraw
+      matches!(self.hooks, Hooks::Wanted { .. }) || self.needs_redraw
    }
 
    /// Returns `false` when the list cannot be hidden, or not yet. A plugin that
    /// hears that has to ask again, so it never takes the list for hidden when
    /// the hooks do not come after all.
    pub(super) fn set(&mut self, plugin: &str, hidden: bool) -> bool {
-      if self.hooks == Hooks::Unused {
-         self.hooks = Hooks::Wanted;
+      match self.hooks {
+         // Nothing will ever come of it.
+         Hooks::Nowhere | Hooks::Failed => return !hidden,
+         Hooks::Unused => {
+            self.hooks = Hooks::Wanted {
+               tries:      0,
+               not_before: None,
+            };
+         },
+         Hooks::Wanted { .. } | Hooks::Attached => {},
       }
       let is_possible = !hidden || self.hooks == Hooks::Attached;
       self.change(|plugins| {
@@ -101,7 +121,7 @@ impl State {
       self.change(|plugins| {
          plugins.remove(plugin);
       });
-      if self.plugins.is_empty() && self.hooks == Hooks::Wanted {
+      if self.plugins.is_empty() && matches!(self.hooks, Hooks::Wanted { .. }) {
          self.hooks = Hooks::Unused;
       }
    }
@@ -113,17 +133,31 @@ impl State {
    }
 
    /// Attaches the hooks when somebody waits for them. A function that is busy
-   /// gets its hook the next time.
-   pub(super) fn flush(&mut self, attach: impl FnMut(Target) -> Result<(), HookError>) -> Flushed {
+   /// gets its hook later: a try can hold up the window for a quarter of a
+   /// second, and this is called for every element that a plugin watches.
+   pub(super) fn flush(
+      &mut self,
+      now: Instant,
+      attach: impl FnMut(Target) -> Result<(), HookError>,
+   ) -> Flushed {
       let mut news = None;
-      if self.hooks == Hooks::Wanted {
+      if let Hooks::Wanted { tries, not_before } = self.hooks {
+         if not_before.is_some_and(|at| now < at) {
+            return Flushed::default();
+         }
          match self.attach_all(attach) {
             Ok(()) => {
                self.hooks = Hooks::Attached;
                self.needs_redraw = true;
                news = Some((HookState::Active, "hooks active".to_owned()));
             },
-            Err(HookError::Busy { .. }) => return Flushed::default(),
+            Err(HookError::Busy { .. }) if tries < RETRY_DELAYS_MS.len() => {
+               self.hooks = Hooks::Wanted {
+                  tries:      tries + 1,
+                  not_before: Some(now + Duration::from_millis(RETRY_DELAYS_MS[tries])),
+               };
+               return Flushed::default();
+            },
             Err(e) => {
                let what = if self.has_end_drag {
                   "width"
