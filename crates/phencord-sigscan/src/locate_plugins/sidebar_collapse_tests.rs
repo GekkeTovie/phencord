@@ -1,6 +1,9 @@
-use super::sidebar_collapse::{
-   SidebarCollapseSigs,
-   locate_sidebar_collapse,
+use super::{
+   sidebar_collapse::{
+      SidebarCollapseSigs,
+      locate_sidebar_collapse,
+   },
+   sidebar_collapse_decode::parse_column,
 };
 use crate::{
    image::{
@@ -515,6 +518,63 @@ fn arm64_rejects_missing_inlined_ambiguous_or_malformed_sites() {
    }
 }
 
+/// `width`, `rail` and `column` alone, with one number for the code to load.
+fn only_column(code: Vec<u8>, base: u64, text: u64, number: f32) -> (BuiltFixture, u64) {
+   let (width, rail, column) = (base + text, base + text + 16, base + text + 32);
+   let fx = BuiltFixture {
+      text: code,
+      rodata: number.to_le_bytes().to_vec(),
+      data: Vec::new(),
+      starts: vec![width, rail, column],
+      width,
+      end_drag: 0,
+      rail,
+   };
+   (fx, column)
+}
+
+#[test]
+fn arm64_column_takes_nothing_but_the_rail_and_a_number_off_the_width() {
+   let base = 0x1_0000_0000u64;
+   let (width, rail, column) = (base + 0x4000, base + 0x4010, base + 0x4020);
+   let parse = |into_rail: u64, words: &[u32]| {
+      let mut code = Vec::new();
+      push_words(&mut code, &[0xD65F_03C0; 8]);
+      push_words(&mut code, &[
+         arm64_bl(column, width),
+         0x4EA0_1C08, // mov v8.16b, v0.16b
+         arm64_bl(column + 8, rail + into_rail),
+         0x1E20_3900, // fsub s0, s8, s0
+      ]);
+      push_words(&mut code, words);
+      push_words(&mut code, &[0xD65F_03C0]);
+      let (fx, at) = only_column(code, base, 0x4000, 1.0);
+      parse_column(&arm64_image(&fx), at, width)
+   };
+   let minus_one = arm64_fmov_imm(1, 0xF0); // fmov s1, #-1.0
+   let add = 0x1E21_2800; // fadd s0, s0, s1
+   let [page, _] = arm64_adrp_add(column + 16, base + 0x10_0000, 9);
+   let load = 0xBD40_0121; // ldr s1, [x9]
+   let subtract = 0x1E21_3800; // fsub s0, s0, s1
+   assert_eq!(parse(0, &[minus_one, add]), Some((rail, 1.0)));
+   assert_eq!(parse(0, &[page, load, subtract]), Some((rail, 1.0)));
+
+   assert_eq!(parse(4, &[minus_one, add]), None, "not a whole function");
+   for (label, words) in [
+      ("fsub s0, s0, s2", [0x1E22_3800, minus_one, add]),
+      ("fmul s1, s1, s2", [minus_one, 0x1E22_0821, add]),
+      ("braaz x16", [0xD61F_0A1F, minus_one, add]),
+   ] {
+      assert_eq!(parse(0, &words), None, "{label}");
+   }
+   for (label, word) in [
+      ("ldr x9, [x9]", 0xF940_0129),
+      ("ldp x8, x9, [x0]", 0xA940_2408),
+   ] {
+      assert_eq!(parse(0, &[page, word, load, subtract]), None, "{label}");
+   }
+}
+
 #[cfg(any(target_arch = "x86_64", feature = "all-targets"))]
 mod x64_tests {
    use super::*;
@@ -715,6 +775,51 @@ mod x64_tests {
       let fx2 = build_x64_pe(true, true, X64BorderOp::SubPos(2.5));
       let img2 = x64_pe_image(&fx2);
       assert_eq!(locate_sidebar_collapse(&img2).unwrap().border, 2.5);
+   }
+
+   #[test]
+   fn x64_column_takes_nothing_but_the_rail_and_a_number_off_the_width() {
+      const LOAD: &[u8] = &[0xF3, 0x0F, 0x10, 0x0D]; // movss xmm1, [rip+number]
+      const ADD: &[u8] = &[0xF3, 0x0F, 0x58, 0x35]; // addss xmm6, [rip+number]
+      const SUBTRACT: &[u8] = &[0xF3, 0x0F, 0x5C, 0x35]; // subss xmm6, [rip+number]
+      let base = 0x1_4000_0000u64;
+      let (width, rail) = (base + 0x1000, base + 0x1010);
+      let parse = |into_rail: u64, number: f32, parts: &[&[u8]]| {
+         let mut code = vec![0xC3; 32];
+         emit_call_rel32(&mut code, width, width);
+         code.extend_from_slice(&[0x0F, 0x28, 0xF0]); // movaps xmm6, xmm0
+         emit_call_rel32(&mut code, width, rail + into_rail);
+         for part in parts {
+            code.extend_from_slice(part);
+            if [LOAD, ADD, SUBTRACT].contains(part) {
+               let next = width + code.len() as u64 + 4;
+               code.extend_from_slice(&((base + 0x10_0000 - next) as u32).to_le_bytes());
+            }
+         }
+         code.extend_from_slice(&[0x0F, 0x28, 0xC6, 0xC3]); // movaps xmm0, xmm6; ret
+         let (fx, at) = only_column(code, base, 0x1000, number);
+         parse_column(&x64_pe_image(&fx), at, width)
+      };
+      let minus_rail: &[u8] = &[0xF3, 0x0F, 0x5C, 0xF0]; // subss xmm6, xmm0
+      assert_eq!(parse(0, -1.0, &[minus_rail, ADD]), Some((rail, 1.0)));
+      assert_eq!(parse(0, 1.0, &[minus_rail, SUBTRACT]), Some((rail, 1.0)));
+
+      assert_eq!(
+         parse(4, -1.0, &[minus_rail, ADD]),
+         None,
+         "not a whole function"
+      );
+      let other: &[u8] = &[0xF3, 0x0F, 0x5C, 0xF3]; // subss xmm6, xmm3
+      assert_eq!(parse(0, -1.0, &[minus_rail, other, ADD]), None);
+      let from_number: &[u8] = &[0xF3, 0x0F, 0x5C, 0xC8]; // subss xmm1, xmm0
+      assert_eq!(parse(0, 1.0, &[LOAD, from_number, SUBTRACT]), None);
+      let changed: &[u8] = &[0xF3, 0x0F, 0x59, 0xC8]; // mulss xmm1, xmm0
+      let add_it: &[u8] = &[0xF3, 0x0F, 0x58, 0xF1]; // addss xmm6, xmm1
+      assert_eq!(
+         parse(0, -1.0, &[minus_rail, LOAD, add_it]),
+         Some((rail, 1.0))
+      );
+      assert_eq!(parse(0, -1.0, &[minus_rail, LOAD, changed, add_it]), None);
    }
 
    #[test]

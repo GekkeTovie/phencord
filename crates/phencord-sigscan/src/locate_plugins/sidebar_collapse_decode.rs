@@ -19,7 +19,8 @@ fn is_valid_border(border: f32) -> bool {
 
 /// Checks whether `fn_va` is the straight-line `column` helper calling
 /// `width_va` then `rail()`, subtracting them, and subtracting a positive
-/// border constant (or adding `-border`). Returns `(rail_va, border)`.
+/// border constant (or adding `-border`). Returns `(rail_va, border)`, with the
+/// first byte of `rail` as `rail_va`.
 pub(super) fn parse_column(img: &BinaryImage<'_>, fn_va: u64, width_va: u64) -> Option<(u64, f32)> {
    let range = img.find_function(fn_va)?;
    let size = range.end.saturating_sub(range.start);
@@ -27,10 +28,13 @@ pub(super) fn parse_column(img: &BinaryImage<'_>, fn_va: u64, width_va: u64) -> 
       return None;
    }
    let bytes = img.text.slice_at(range.start, size as usize)?;
-   match img.arch {
+   let (rail_va, border) = match img.arch {
       Arch::Arm64 => parse_column_arm64(img, range.start, bytes, width_va),
       Arch::X64 => parse_column_x64(img, range.start, bytes, width_va),
-   }
+   }?;
+   img.find_function(rail_va)
+      .is_some_and(|rail| rail.start == rail_va)
+      .then_some((rail_va, border))
 }
 
 fn parse_column_arm64(
@@ -64,7 +68,7 @@ fn parse_column_arm64(
          || (w & 0xFF00_0010) == 0x5400_0000
          || (w & 0x7E00_0000) == 0x3400_0000
          || (w & 0x7E00_0000) == 0x3600_0000
-         || (w & 0xFE1F_FC1F) == 0xD61F_0000
+         || (w & 0xFE00_0000) == 0xD600_0000
       {
          return None;
       }
@@ -141,7 +145,7 @@ fn parse_column_arm64(
          if !saw_sub && s_const[rn].is_none() && s_const[rm].is_none() {
             saw_sub = true;
          } else if saw_sub && border.is_none() {
-            border = s_const[rm];
+            border = Some(s_const[rm]?);
          } else {
             return None;
          }
@@ -157,6 +161,15 @@ fn parse_column_arm64(
       } else if (w & 0xFF20_0000) == 0x4E20_0000 && (w & 0xFFE0_FC00) == 0x4EA0_1C00 {
          // ORR Vd.16b, Vn.16b, Vn.16b (alias `MOV Vd.16b, Vn.16b`)
          s_const[rd] = if rn == rm { s_const[rn] } else { None };
+      } else {
+         // Whatever this is, it may write its registers, a load of two both.
+         let is_pair = (w & 0x3A00_0000) == 0x2800_0000;
+         let second = is_pair.then_some(((w >> 10) & 31) as usize);
+         for r in std::iter::once(rd).chain(second) {
+            adrp_addr[r] = None;
+            gpr_const[r] = None;
+            s_const[r] = None;
+         }
       }
    }
 
@@ -295,11 +308,16 @@ fn parse_column_x64(
             return None;
          }
          let rhs_op = if insn.op_count() == 3 { 2 } else { 1 };
+         let lhs_op = if insn.op_count() == 3 { 1 } else { 0 };
          let rhs = rhs_val(rhs_op, &xmm_const);
-         if !saw_sub && rhs.is_none() && insn.op_kind(rhs_op) == OpKind::Register {
+         if !saw_sub
+            && rhs.is_none()
+            && insn.op_kind(rhs_op) == OpKind::Register
+            && rhs_val(lhs_op, &xmm_const).is_none()
+         {
             saw_sub = true;
          } else if saw_sub && border.is_none() {
-            border = rhs;
+            border = Some(rhs?);
          } else {
             return None;
          }
@@ -317,6 +335,8 @@ fn parse_column_x64(
          if let Some(dst) = xmm_idx(insn.op0_register()) {
             xmm_const[dst] = None;
          }
+      } else if let Some(dst) = xmm_idx(insn.op0_register()) {
+         xmm_const[dst] = None;
       }
    }
 

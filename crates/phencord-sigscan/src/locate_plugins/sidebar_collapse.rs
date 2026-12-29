@@ -254,11 +254,7 @@ pub(crate) fn locate_sidebar_collapse_from_refs(
       if caller_va == width_va || caller_va == end_drag_va {
          continue;
       }
-      if let Some((rail_va, border)) = parse_column(img, caller_va, width_va) {
-         if img.text.contains_va(rail_va) && img.find_function(rail_va).is_some() {
-            columns.push((rail_va, border));
-         }
-      }
+      columns.extend(parse_column(img, caller_va, width_va));
    }
    let (rail_va, border) = match columns.as_slice() {
       [only] => *only,
