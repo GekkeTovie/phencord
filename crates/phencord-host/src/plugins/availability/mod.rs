@@ -175,18 +175,6 @@ impl TargetPlatform {
       )
    }
 
-   /// Whether the host sidebar collapse layout hooks exist on this target
-   /// (macOS and Windows, x64 and arm64).
-   pub const fn has_sidebar_collapse_layout(self) -> bool {
-      matches!(
-         (self.os, self.arch),
-         (
-            TargetOs::Windows | TargetOs::MacOs,
-            TargetArch::X64 | TargetArch::Arm64
-         )
-      )
-   }
-
    /// Human-readable OS + architecture name for architecture-gated rules.
    pub const fn arch_label(self) -> &'static str {
       match (self.os, self.arch) {

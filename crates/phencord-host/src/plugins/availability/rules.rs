@@ -245,13 +245,6 @@ pub(in crate::plugins) fn evaluate_id_caps(
             "Live Discord store reads are not enabled on {label} yet, so ServerInfo uses Gateway events only."
         ));
    }
-   if plugin_id == "channelListCollapse" && !platform.has_sidebar_collapse_layout() {
-      let label = platform.arch_label();
-      platform_partial_label = Some(label);
-      partial_notes.push(format!(
-         "The sidebar collapse layout hooks are not available on {label}; only the channel list itself is hidden."
-      ));
-   }
 
    let Some(s) = scan else {
       let title = match platform_partial_label {
@@ -494,10 +487,7 @@ pub(in crate::plugins) fn evaluate_id_caps(
       }
    }
 
-   if plugin_id == "channelListCollapse"
-      && platform.has_sidebar_collapse_layout()
-      && !s.sidebar_collapse
-   {
+   if plugin_id == "channelListCollapse" && !s.sidebar_collapse {
       partial_notes.push(
          "The sidebar collapse layout hooks were not found in this Discord build; only the channel list itself is hidden."
             .to_owned(),
