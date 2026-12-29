@@ -41,12 +41,15 @@ pub const MAX_COLLAPSED_GUILDS: usize = 512;
 
 /// Element ids Discord Phoenix gives the parts of the workspace: the chat
 /// header where the toggle button sits, the channel list of the active server
-/// (whose numeric id is the server id), the direct message list, the channel
-/// list itself, the resize handle and the user panel.
+/// (whose numeric id is the server id), the direct message list, the resize
+/// handle and the user panel.
+///
+/// `sidebar-nav` and `channels`, the parents of the channel list, are left out
+/// on purpose. Discord does not lay out what is inside a hidden element, so
+/// with a hidden parent the list could not tell which server was opened next.
 pub const CHANNEL_HEADER_ID: &str = "channel-header";
 pub const CHANNEL_LIST_BOX_ID: &str = "channel-list-box";
 pub const DM_LIST_BOX_ID: &str = "dm-list-box";
-pub const CHANNELS_ID: &str = "channels";
 pub const CHANNEL_SIDEBAR_ID: &str = "channel-sidebar-resize";
 pub const USER_PANELS_HOST_ID: &str = "user-panels-host";
 
@@ -54,9 +57,8 @@ pub const USER_PANELS_HOST_ID: &str = "user-panels-host";
 const TARGET_HEADER: u16 = 0;
 const TARGET_CHANNEL_LIST: u16 = 1;
 const TARGET_DM_LIST: u16 = 2;
-const TARGET_CHANNELS: u16 = 3;
-const TARGET_CHANNEL_SIDEBAR: u16 = 4;
-const TARGET_USER_PANELS_HOST: u16 = 5;
+const TARGET_CHANNEL_SIDEBAR: u16 = 3;
+const TARGET_USER_PANELS_HOST: u16 = 4;
 
 #[derive(Clone, Debug, PartialEq, Eq, Settings)]
 pub struct ChannelListCollapseSettings {
@@ -99,7 +101,6 @@ pub fn collapse_targets() -> Vec<UiTarget> {
       UiTarget::Leaf(UiLeafTarget::IdOrAutomation(CHANNEL_HEADER_ID.to_owned())),
       UiTarget::Leaf(UiLeafTarget::Id(CHANNEL_LIST_BOX_ID.to_owned())),
       UiTarget::Leaf(UiLeafTarget::Id(DM_LIST_BOX_ID.to_owned())),
-      UiTarget::Leaf(UiLeafTarget::Id(CHANNELS_ID.to_owned())),
       UiTarget::Leaf(UiLeafTarget::Id(CHANNEL_SIDEBAR_ID.to_owned())),
       UiTarget::Leaf(UiLeafTarget::Id(USER_PANELS_HOST_ID.to_owned())),
    ]
@@ -271,12 +272,10 @@ impl ChannelListCollapse {
 
    /// Whether the matched node must be hidden in the current state.
    ///
-   /// While the host collapses the outer column to zero width, `channels` (and
-   /// its parent `sidebar-nav`) stay unhidden so `channel-list-box` keeps
-   /// rendering and updating `active_guild` across server switches; only the
-   /// user panel and resize handle are hidden. Without host collapse (or in
-   /// the channel-list-only setting) only `channels` hides, so
-   /// `channel-list-box`, the user panel and controls stay visible.
+   /// While the host keeps the whole column at zero width, only the user panel
+   /// and the resize handle are left to hide. In the "Channel list only"
+   /// setting, or when the host cannot help, the list itself hides and
+   /// everything around it stays.
    fn hides(&self, node: &UiNodeSnapshot, settings: &ChannelListCollapseSettings) -> bool {
       if !self.active_is_collapsed() {
          return false;
@@ -287,7 +286,15 @@ impl ChannelListCollapse {
             TARGET_CHANNEL_SIDEBAR | TARGET_USER_PANELS_HOST
          )
       } else {
-         node.matched_target_idx == TARGET_CHANNELS
+         node.matched_target_idx == TARGET_CHANNEL_LIST
+      }
+   }
+
+   fn hide_ops(&self, node: &UiNodeSnapshot, settings: &ChannelListCollapseSettings) -> Vec<UiOp> {
+      if self.hides(node, settings) {
+         vec![UiOp::Hide]
+      } else {
+         Vec::new()
       }
    }
 
@@ -398,15 +405,16 @@ impl PluginV2 for ChannelListCollapse {
             }
          },
          TARGET_CHANNEL_LIST => {
-            if let Some(guild) = node.id_number.filter(|&id| is_snowflake_u64(id)) {
-               let guild = guild.to_string();
-               if self.active_guild.as_deref() != Some(guild.as_str()) {
-                  self.active_guild = Some(guild);
-                  self.sync_host_collapse(cx);
-                  let _ = cx.ui().request_refresh();
-               }
+            let Some(guild) = node.id_number.filter(|&id| is_snowflake_u64(id)) else {
+               return Vec::new();
+            };
+            let guild = guild.to_string();
+            if self.active_guild.as_deref() != Some(guild.as_str()) {
+               self.active_guild = Some(guild);
+               self.sync_host_collapse(cx);
+               let _ = cx.ui().request_refresh();
             }
-            Vec::new()
+            self.hide_ops(node, cx.settings())
          },
          TARGET_DM_LIST => {
             if self.active_guild.is_some() {
@@ -416,13 +424,7 @@ impl PluginV2 for ChannelListCollapse {
             }
             Vec::new()
          },
-         TARGET_CHANNELS | TARGET_CHANNEL_SIDEBAR | TARGET_USER_PANELS_HOST => {
-            if self.hides(node, cx.settings()) {
-               vec![UiOp::Hide]
-            } else {
-               Vec::new()
-            }
-         },
+         TARGET_CHANNEL_SIDEBAR | TARGET_USER_PANELS_HOST => self.hide_ops(node, cx.settings()),
          _ => Vec::new(),
       }
    }

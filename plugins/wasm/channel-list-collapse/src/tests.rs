@@ -39,11 +39,12 @@ fn node(name: &str, number: Option<u64>, matched: u16) -> UiNodeSnapshot {
    }
 }
 
-fn open_server(h: &mut TestHarnessV2<ChannelListCollapse>, guild: u64) {
-   assert!(
-      h.dispatch_ui(&node(CHANNEL_LIST_BOX_ID, Some(guild), TARGET_CHANNEL_LIST))
-         .is_empty()
-   );
+/// Lays out the channel list of `guild` as Discord does in every frame while
+/// that server is open, and returns whether the list came out hidden.
+fn open_server(h: &mut TestHarnessV2<ChannelListCollapse>, guild: u64) -> bool {
+   let ops = h.dispatch_ui(&node(CHANNEL_LIST_BOX_ID, Some(guild), TARGET_CHANNEL_LIST));
+   assert!(ops.is_empty() || ops == [UiOp::Hide], "{ops:?}");
+   !ops.is_empty()
 }
 
 fn open_dms(h: &mut TestHarnessV2<ChannelListCollapse>) {
@@ -57,8 +58,11 @@ fn header_ops(h: &mut TestHarnessV2<ChannelListCollapse>) -> Vec<UiOp> {
    h.dispatch_ui(&node(CHANNEL_HEADER_ID, None, TARGET_HEADER))
 }
 
-fn channels_hidden(h: &mut TestHarnessV2<ChannelListCollapse>) -> bool {
-   h.dispatch_ui(&node(CHANNELS_ID, None, TARGET_CHANNELS)) == vec![UiOp::Hide]
+/// Whether the channel list of the open server hides itself. There is none in
+/// direct messages.
+fn list_hidden(h: &mut TestHarnessV2<ChannelListCollapse>) -> bool {
+   let open = h.plugin().active_guild().map(|id| id.parse().unwrap());
+   open.is_some_and(|guild| open_server(h, guild))
 }
 
 fn resize_handle_hidden(h: &mut TestHarnessV2<ChannelListCollapse>) -> bool {
@@ -69,20 +73,27 @@ fn user_panels_hidden(h: &mut TestHarnessV2<ChannelListCollapse>) -> bool {
    h.dispatch_ui(&node(USER_PANELS_HOST_ID, None, TARGET_USER_PANELS_HOST)) == vec![UiOp::Hide]
 }
 
-/// Asserts that host-driven sidebar collapse is active and leaves `channels`
-/// unhidden so `channel-list-box` keeps drawing across server switches.
+/// The whole column is hidden, the host gives it no width.
 fn assert_host_collapsed(h: &mut TestHarnessV2<ChannelListCollapse>) {
    assert!(h.host().sidebar_collapsed);
    assert!(user_panels_hidden(h));
    assert!(resize_handle_hidden(h));
-   assert!(!channels_hidden(h));
+   assert!(!list_hidden(h));
+}
+
+/// Only the list is hidden, everything around it stays.
+fn assert_only_the_list_hidden(h: &mut TestHarnessV2<ChannelListCollapse>) {
+   assert!(!h.host().sidebar_collapsed);
+   assert!(!user_panels_hidden(h));
+   assert!(!resize_handle_hidden(h));
+   assert!(list_hidden(h));
 }
 
 fn assert_fully_open(h: &mut TestHarnessV2<ChannelListCollapse>) {
    assert!(!h.host().sidebar_collapsed);
    assert!(!user_panels_hidden(h));
    assert!(!resize_handle_hidden(h));
-   assert!(!channels_hidden(h));
+   assert!(!list_hidden(h));
 }
 
 fn toggle_action() -> UiActionEvent {
@@ -122,16 +133,19 @@ fn manifest_matches_catalog() {
       UiTarget::Leaf(UiLeafTarget::IdOrAutomation(CHANNEL_HEADER_ID.to_owned())),
       UiTarget::Leaf(UiLeafTarget::Id(CHANNEL_LIST_BOX_ID.to_owned())),
       UiTarget::Leaf(UiLeafTarget::Id(DM_LIST_BOX_ID.to_owned())),
-      UiTarget::Leaf(UiLeafTarget::Id(CHANNELS_ID.to_owned())),
       UiTarget::Leaf(UiLeafTarget::Id(CHANNEL_SIDEBAR_ID.to_owned())),
       UiTarget::Leaf(UiLeafTarget::Id(USER_PANELS_HOST_ID.to_owned())),
    ]);
-   assert!(
-      !collapse_targets()
-         .iter()
-         .any(|t| matches!(t, UiTarget::Leaf(UiLeafTarget::Id(id)) if id == "sidebar-nav")),
-      "sidebar-nav must never be targeted or hidden"
-   );
+   // Inside a hidden parent the channel list would not be laid out, and the
+   // plugin would never hear of the server that was opened next.
+   for parent in ["sidebar-nav", "channels"] {
+      assert!(
+         !collapse_targets()
+            .iter()
+            .any(|t| matches!(t, UiTarget::Leaf(UiLeafTarget::Id(id)) if id == parent)),
+         "{parent}"
+      );
+   }
 }
 
 #[test]
@@ -202,14 +216,7 @@ fn switching_from_a_collapsed_server_to_an_open_one_and_back_updates_active_guil
    assert_host_collapsed(&mut h);
    assert_eq!(h.plugin().active_guild(), Some(OWLS_ID));
 
-   // In Discord Phoenix, hiding `channels` or `sidebar-nav` suppresses child
-   // layout, so `channel-list-box` would never draw when switching to server B.
-   // Model that parent-child rule explicitly: deliver `channel-list-box` for
-   // server B only if `channels` was NOT hidden.
-   if !channels_hidden(&mut h) {
-      open_server(&mut h, GARDEN);
-   }
-
+   open_server(&mut h, GARDEN);
    assert_eq!(h.plugin().active_guild(), Some(GARDEN_ID));
    assert_fully_open(&mut h);
    assert_eq!(
@@ -231,9 +238,7 @@ fn switching_from_a_collapsed_server_to_an_open_one_and_back_updates_active_guil
    assert!(h.plugin().is_collapsed(OWLS_ID));
    assert_fully_open(&mut h);
 
-   if !channels_hidden(&mut h) {
-      open_server(&mut h, OWLS);
-   }
+   open_server(&mut h, OWLS);
    assert_eq!(h.plugin().active_guild(), Some(OWLS_ID));
    assert_host_collapsed(&mut h);
    assert_eq!(
@@ -247,9 +252,7 @@ fn switching_from_a_collapsed_server_to_an_open_one_and_back_updates_active_guil
    assert_eq!(h.plugin().active_guild(), None);
    assert_fully_open(&mut h);
 
-   if !channels_hidden(&mut h) {
-      open_server(&mut h, OWLS);
-   }
+   open_server(&mut h, OWLS);
    assert_eq!(h.plugin().active_guild(), Some(OWLS_ID));
    assert_host_collapsed(&mut h);
 }
@@ -309,22 +312,40 @@ fn the_button_can_be_hidden_in_the_settings() {
    assert_host_collapsed(&mut h);
 }
 
+/// Goes from a hidden server to an open one, to direct messages and back.
+fn switch_with_only_the_list_hidden(h: &mut TestHarnessV2<ChannelListCollapse>) {
+   open_server(h, OWLS);
+   h.dispatch_ui_action(&toggle_action());
+   assert_only_the_list_hidden(h);
+
+   assert!(!open_server(h, GARDEN), "hidden on a server that is open");
+   assert_eq!(h.plugin().active_guild(), Some(GARDEN_ID));
+   assert_fully_open(h);
+   assert_eq!(
+      button_tooltip(&header_ops(h)),
+      Some("Hide channel list".to_owned())
+   );
+
+   // Hidden from the first frame on, without the list flashing up.
+   assert!(open_server(h, OWLS), "drawn on a server that is hidden");
+   assert_only_the_list_hidden(h);
+   open_dms(h);
+   assert_fully_open(h);
+   assert!(open_server(h, OWLS));
+   h.dispatch_ui_action(&toggle_action());
+   assert_fully_open(h);
+}
+
 #[test]
 fn the_channel_list_alone_can_be_collapsed() {
    let mut h = TestHarnessV2::<ChannelListCollapse>::new();
    h.enable().unwrap();
-   open_server(&mut h, OWLS);
    h.set_setting(
       "collapseTarget",
       SettingValue::String("channels".to_owned()),
    );
-   h.dispatch_ui_action(&toggle_action());
-   assert!(channels_hidden(&mut h));
-   // Channel list only: the user panel and resize handle stay and the outer
-   // sidebar is not collapsed.
-   assert!(!resize_handle_hidden(&mut h));
-   assert!(!user_panels_hidden(&mut h));
-   assert!(!h.host().sidebar_collapsed);
+   switch_with_only_the_list_hidden(&mut h);
+   assert_eq!(h.host().sidebar_collapse_calls, vec![false]);
 }
 
 #[test]
@@ -333,23 +354,40 @@ fn without_host_collapse_only_the_channel_list_hides_and_servers_still_switch() 
    h.host_mut().sidebar_collapse_unavailable = true;
    h.enable().unwrap();
    assert_eq!(h.host().sidebar_collapse_calls, vec![false]);
+   switch_with_only_the_list_hidden(&mut h);
+}
 
+#[test]
+fn another_choice_of_what_to_collapse_applies_to_a_hidden_list() {
+   let mut h = TestHarnessV2::<ChannelListCollapse>::new();
+   h.enable().unwrap();
    open_server(&mut h, OWLS);
    h.dispatch_ui_action(&toggle_action());
-   // No host layout collapse: only `channels` hides; `channel-list-box`, the
-   // user panel and the resize handle stay visible.
-   assert!(channels_hidden(&mut h));
-   assert!(!resize_handle_hidden(&mut h));
-   assert!(!user_panels_hidden(&mut h));
-   assert!(!h.host().sidebar_collapsed);
+   assert_host_collapsed(&mut h);
+   h.set_setting(
+      "collapseTarget",
+      SettingValue::String("channels".to_owned()),
+   );
+   assert_only_the_list_hidden(&mut h);
+   h.set_setting("collapseTarget", SettingValue::String("sidebar".to_owned()));
+   assert_host_collapsed(&mut h);
+}
 
-   // Switching to an open server and back still tracks each server cleanly.
-   open_server(&mut h, GARDEN);
-   assert_eq!(h.plugin().active_guild(), Some(GARDEN_ID));
-   assert!(!channels_hidden(&mut h));
+#[test]
+fn a_list_without_a_server_id_is_left_alone() {
+   let mut h = TestHarnessV2::<ChannelListCollapse>::new();
+   h.enable().unwrap();
+   h.set_setting(
+      "collapseTarget",
+      SettingValue::String("channels".to_owned()),
+   );
    open_server(&mut h, OWLS);
-   assert_eq!(h.plugin().active_guild(), Some(OWLS_ID));
-   assert!(channels_hidden(&mut h));
+   h.dispatch_ui_action(&toggle_action());
+   for number in [None, Some(7)] {
+      let list = node(CHANNEL_LIST_BOX_ID, number, TARGET_CHANNEL_LIST);
+      assert!(h.dispatch_ui(&list).is_empty(), "{number:?}");
+      assert_eq!(h.plugin().active_guild(), Some(OWLS_ID));
+   }
 }
 
 #[test]
