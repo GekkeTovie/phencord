@@ -205,6 +205,31 @@ fn the_button_collapses_and_opens_the_channel_list_of_one_server() {
    assert_fully_open(&mut h);
 }
 
+/// The button in the header may be laid out before the list that tells which
+/// server is open. A server that stays open must not ask for frame after frame.
+#[test]
+fn only_a_switch_asks_for_another_frame() {
+   let mut h = TestHarnessV2::<ChannelListCollapse>::new();
+   h.enable().unwrap();
+   let mut before = h.host().v1.refresh_requests;
+   for (server, is_switch) in [
+      (Some(OWLS), true),
+      (Some(OWLS), false),
+      (Some(GARDEN), true),
+      (None, true),
+      (None, false),
+      (Some(GARDEN), true),
+   ] {
+      match server {
+         Some(guild) => assert!(!open_server(&mut h, guild)),
+         None => open_dms(&mut h),
+      }
+      let now = h.host().v1.refresh_requests;
+      assert_eq!(now > before, is_switch, "{server:?}");
+      before = now;
+   }
+}
+
 #[test]
 fn switching_from_a_collapsed_server_to_an_open_one_and_back_updates_active_guild() {
    let mut h = TestHarnessV2::<ChannelListCollapse>::new();
