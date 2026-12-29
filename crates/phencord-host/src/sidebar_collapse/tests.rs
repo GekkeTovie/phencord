@@ -162,6 +162,8 @@ fn a_function_that_stays_busy_is_given_up() {
          (vec![Target::EndDrag], Flushed::default())
       );
       now += Duration::from_millis(pause);
+      let too_early = now - Duration::from_millis(1);
+      assert_eq!(flush_at(&mut state, too_early, busy).0, [], "{pause} ms");
    }
    let (tried, flushed) = flush_at(&mut state, now, busy);
    assert_eq!(tried, [Target::EndDrag]);
