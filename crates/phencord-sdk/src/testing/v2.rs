@@ -80,6 +80,7 @@ pub struct MockHostV2 {
    pub url_confirm_policy:           Option<UrlConfirmPolicy>,
    pub ui_targets:                   Vec<UiTarget>,
    pub sidebar_collapsed:            bool,
+   pub sidebar_collapse_calls:       Vec<bool>,
    pub sidebar_collapse_unavailable: bool,
    pub ui_text_scopes:               Vec<UiTarget>,
    pub notified_views:               Vec<u64>,
@@ -165,6 +166,7 @@ impl MockHostV2 {
       self.url_intercept = false;
       self.url_confirm_policy = None;
       self.ui_targets.clear();
+      self.sidebar_collapsed = false;
       self.ui_text_scopes.clear();
       self.menu_contributors.clear();
       self.panel_snapshots.clear();
