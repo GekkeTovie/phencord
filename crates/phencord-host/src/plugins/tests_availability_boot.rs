@@ -525,6 +525,61 @@ fn hidden_channels_need_the_list_hooks_and_tell_what_else_is_missing() {
 }
 
 #[test]
+fn channel_list_collapse_runtime_availability_follows_the_sidebar_scan() {
+   let _env = TestEnvGuard::acquire();
+   const ID: &str = "channelListCollapse";
+   let full = ScanAvailability::all_present();
+
+   set_platform_for_tests(Some(TargetPlatform::WINDOWS_X64));
+   set_runtime_scan_for_tests(Some(full));
+   assert_eq!(plugin_support(ID), PluginSupport::Native);
+   assert!(plugin_partial_notice(ID).is_none());
+   assert!(plugin_modal_notice(ID).is_none());
+
+   set_platform_for_tests(Some(TargetPlatform::MACOS_ARM64));
+   set_runtime_scan_for_tests(Some(full));
+   assert_eq!(plugin_support(ID), PluginSupport::Native);
+   let (_, body) = plugin_partial_notice(ID).expect("macOS ARM64 partial note");
+   assert!(body.contains("Apple Silicon Mac"), "{body}");
+   assert_eq!(
+      body
+         .matches("only the channel list itself is hidden")
+         .count(),
+      1
+   );
+   assert!(plugin_modal_notice(ID).is_some());
+
+   set_platform_for_tests(Some(TargetPlatform::WINDOWS_X64));
+   set_runtime_scan_for_tests(Some(ScanAvailability {
+      sidebar_collapse: false,
+      ..full
+   }));
+   assert_eq!(plugin_support(ID), PluginSupport::Native);
+   let (_, body) = plugin_partial_notice(ID).expect("missing sidebar scan partial note");
+   assert!(body.contains("not found in this Discord build"), "{body}");
+   assert_eq!(
+      body
+         .matches("only the channel list itself is hidden")
+         .count(),
+      1
+   );
+
+   set_runtime_scan_for_tests(Some(ScanAvailability {
+      ui_tap_div: false,
+      ..full
+   }));
+   assert!(plugin_support(ID).is_unavailable_on_platform());
+   assert!(plugin_partial_notice(ID).is_none());
+   assert!(plugin_modal_notice(ID).is_some());
+
+   set_platform_for_tests(Some(TargetPlatform::LINUX_X64));
+   set_runtime_scan_for_tests(Some(full));
+   assert!(plugin_support(ID).is_unavailable_on_platform());
+   assert!(plugin_partial_notice(ID).is_none());
+   assert!(plugin_modal_notice(ID).is_some());
+}
+
+#[test]
 fn support_follows_the_scan_while_others_ask_for_it() {
    let _env = TestEnvGuard::acquire();
    const ID: &str = "showHiddenChannels";

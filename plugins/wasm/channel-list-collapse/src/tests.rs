@@ -259,6 +259,24 @@ fn without_host_collapse_only_the_channel_list_hides() {
 }
 
 #[test]
+fn host_failure_after_collapse_falls_back_on_the_next_ui_refresh() {
+   let mut h = TestHarnessV2::<ChannelListCollapse>::new();
+   h.enable().unwrap();
+   open_server(&mut h, OWLS);
+   h.dispatch_ui_action(&toggle_action());
+   assert!(sidebar_hidden(&mut h));
+   assert!(h.host().sidebar_collapsed);
+
+   // The host hook install failed after the request was accepted; the next
+   // UI refresh rechecks the host and hides only the channel list.
+   h.host_mut().sidebar_collapse_unavailable = true;
+   let _ = header_ops(&mut h);
+   assert!(channels_hidden(&mut h));
+   assert!(!sidebar_hidden(&mut h));
+   assert!(!user_panels_hidden(&mut h));
+}
+
+#[test]
 fn the_shortcut_can_be_changed_or_turned_off() {
    let mut h = TestHarnessV2::<ChannelListCollapse>::new();
    h.enable().unwrap();

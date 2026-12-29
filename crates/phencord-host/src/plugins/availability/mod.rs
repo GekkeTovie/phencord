@@ -275,6 +275,7 @@ const WASM_AVAILABILITY: &[(&str, HookCaps)] = &[
       HookCaps::PRESENCE.union(HookCaps::GATEWAY),
    ),
    ("betterGifPicker", HookCaps::NONE),
+   ("channelListCollapse", HookCaps::UI),
    ("betterRoleContext", HookCaps::NONE),
    ("colorSighted", HookCaps::NONE),
    ("customIdle", HookCaps::NONE),

@@ -47,13 +47,6 @@ pub(super) fn eval_ui_and_fallback_rules(
          if !platform.has_desktop_os_hooks() {
             push_unique(missing, "an OS keyboard hook");
          }
-         if missing.is_empty() && !(platform.has_sidebar_collapse_layout() && scan.sidebar_collapse)
-         {
-            push_unique(
-               notes,
-               "The sidebar collapse layout hooks are unavailable here, so only the channel list itself is hidden.",
-            );
-         }
          true
       },
       "vencordToolbox" => {

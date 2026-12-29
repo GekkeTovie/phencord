@@ -198,19 +198,63 @@ fn channel_list_collapse_is_partly_without_host_sidebar_collapse() {
       .iter()
       .find(|p| p.id == "channelListCollapse")
       .expect("channelListCollapse row");
-   let mut report = full_report_with_wave3();
-   let status = |report: &ScanReport, platform: TargetPlatform| {
+   let eval = |report: &ScanReport, platform: TargetPlatform| {
       let scan = ScanAvailability::from_report(report);
-      match evaluate_plugin(plugin, platform, &scan, &ExtraScan::from_report(report)) {
+      evaluate_plugin(plugin, platform, &scan, &ExtraScan::from_report(report))
+   };
+   let status = |report: &ScanReport, platform: TargetPlatform| {
+      match eval(report, platform) {
          PluginStatus::Works => "works",
          PluginStatus::Partly { .. } => "partly",
          PluginStatus::Broken { .. } => "broken",
       }
    };
+   let reason = |report: &ScanReport, platform: TargetPlatform| {
+      match eval(report, platform) {
+         PluginStatus::Partly { reason } => reason,
+         other => panic!("expected partly, got {other:?}"),
+      }
+   };
+   let mut report = full_report_with_wave3();
    assert_eq!(status(&report, TargetPlatform::WINDOWS_X64), "works");
    assert_eq!(status(&report, TargetPlatform::MACOS_ARM64), "partly");
+   let mac_note = reason(&report, TargetPlatform::MACOS_ARM64);
+   assert_eq!(
+      mac_note
+         .matches("only the channel list itself is hidden")
+         .count(),
+      1,
+      "{mac_note}"
+   );
+   assert_eq!(
+      mac_note.matches("sidebar collapse layout hooks").count(),
+      1,
+      "{mac_note}"
+   );
    report.sidebar_collapse = Err("signature not found".to_owned());
    assert_eq!(status(&report, TargetPlatform::WINDOWS_X64), "partly");
+   let scan_note = reason(&report, TargetPlatform::WINDOWS_X64);
+   assert_eq!(
+      scan_note
+         .matches("only the channel list itself is hidden")
+         .count(),
+      1,
+      "{scan_note}"
+   );
+   let mut scan = ScanAvailability::from_report(&report);
+   scan.ui_tap_display = false;
+   let broken = evaluate_plugin(
+      plugin,
+      TargetPlatform::WINDOWS_X64,
+      &scan,
+      &ExtraScan::from_report(&report),
+   );
+   match broken {
+      PluginStatus::Broken { missing } => {
+         assert!(missing.contains("display style offset"), "{missing}");
+      },
+      other => panic!("display = None must be Broken, got {other:?}"),
+   }
 }
 
 /// Takes away the places in Discord that a grant of a plugin stands for.

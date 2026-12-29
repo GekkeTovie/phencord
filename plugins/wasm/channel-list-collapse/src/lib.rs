@@ -246,13 +246,11 @@ impl ChannelListCollapse {
    fn sync_host_collapse(&mut self, cx: &mut CxV2<'_, ChannelListCollapseSettings>) {
       let want =
          self.enabled && cx.settings().collapse_target == "sidebar" && self.active_is_collapsed();
-      if self.host_collapsed == want {
+      if !want && !self.host_collapsed {
          return;
       }
       let sent = cx.ui_tap().set_sidebar_collapsed(want).is_ok();
-      if sent || !want {
-         self.host_collapsed = want;
-      }
+      self.host_collapsed = sent && want;
    }
 
    /// Collapses or opens the active server and stores the choice for it.
@@ -386,6 +384,13 @@ impl PluginV2 for ChannelListCollapse {
       }
       match node.matched_target_idx {
          TARGET_HEADER => {
+            if self.active_guild.is_some() {
+               // A lazy host hook install can fail after the collapse was
+               // requested. Recheck the host on every header render so the
+               // fallback to the channel list takes over without another
+               // toggle.
+               self.sync_host_collapse(cx);
+            }
             if cx.settings().show_button && self.active_guild.is_some() {
                vec![UiOp::PushElement(toggle_button(self.active_is_collapsed()))]
             } else {

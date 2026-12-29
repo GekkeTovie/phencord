@@ -165,6 +165,7 @@ impl MockHostV2 {
       self.url_intercept = false;
       self.url_confirm_policy = None;
       self.ui_targets.clear();
+      self.sidebar_collapsed = false;
       self.ui_text_scopes.clear();
       self.menu_contributors.clear();
       self.panel_snapshots.clear();

@@ -148,6 +148,27 @@ fn make_v2_state(v1: &[Grant], v2: &[GrantV2]) -> (PluginStoreState, Arc<MockHos
 }
 
 #[test]
+fn sidebar_collapse_requires_the_ui_tap_grant_and_cleans_up() {
+   let (mut denied, _) = make_v2_state(&[], &[]);
+   assert_eq!(
+      host_ui_tap::Host::set_sidebar_collapsed(&mut denied, true),
+      Err(wt::HostError::PermissionDenied)
+   );
+
+   let (mut state, backend) = make_v2_state(&[], &[GrantV2::UiTapLayout]);
+   host_ui_tap::Host::set_sidebar_collapsed(&mut state, true).unwrap();
+   assert_eq!(
+      backend.snapshot().v2.sidebar_collapsed.get("v2Plugin"),
+      Some(&true)
+   );
+
+   state.cleanup_resources();
+   let snap = backend.snapshot();
+   assert!(snap.v2.sidebar_collapsed.is_empty());
+   assert!(snap.v2.revoked_v2_plugins.contains(&"v2Plugin".to_owned()));
+}
+
+#[test]
 fn grant_set_u64_and_atomic_cover_all_v1_and_v2_grants() {
    let all = GrantSet::from_all_grants(Grant::ALL, GrantV2::ALL);
    assert_eq!(all.to_vec(), Grant::ALL);

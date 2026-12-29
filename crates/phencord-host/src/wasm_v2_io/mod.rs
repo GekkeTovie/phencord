@@ -22,6 +22,7 @@ pub(crate) mod ui_table;
 #[cfg(test)] mod tests;
 
 /// Marks the deferred sidebar collapse gate patch as pending.
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
 pub(crate) fn mark_sidebar_collapse_dirty() {
    deferred::mark_io_dirty(deferred::IO_DIRTY_SIDEBAR_COLLAPSE);
 }

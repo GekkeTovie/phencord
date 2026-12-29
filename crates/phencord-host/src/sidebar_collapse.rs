@@ -18,6 +18,7 @@
 //! working there.
 
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+#[cfg_attr(test, allow(dead_code))]
 mod imp {
    use std::{
       cell::Cell,
@@ -34,7 +35,12 @@ mod imp {
       },
    };
 
+   use phencord_common::health::{
+      self,
+      HookState,
+   };
    use phencord_hook::{
+      HookError,
       InlineHook,
       memory::TrampolinePage,
    };
@@ -46,32 +52,41 @@ mod imp {
    static SIGS: OnceLock<SidebarCollapseSigs> = OnceLock::new();
    static COLLAPSED: AtomicBool = AtomicBool::new(false);
    static PENDING: AtomicBool = AtomicBool::new(false);
+   static FAILED: AtomicBool = AtomicBool::new(false);
    static HOLDERS: Mutex<Vec<String>> = Mutex::new(Vec::new());
    static INSTALL: Mutex<InstallState> = Mutex::new(InstallState {
-      installed: None,
-      failed:    None,
+      width_hook:   None,
+      column_hook:  None,
+      publish_hook: None,
+      render_thunk: None,
+      call_patched: false,
+      gate:         0,
+      applied:      0,
+      failed:       None,
    });
    static WIDTH_TRAMPOLINE: AtomicUsize = AtomicUsize::new(0);
    static COLUMN_TRAMPOLINE: AtomicUsize = AtomicUsize::new(0);
    static PUBLISH_TRAMPOLINE: AtomicUsize = AtomicUsize::new(0);
    static RAIL_FN: AtomicUsize = AtomicUsize::new(0);
 
-   /// Hooks and patch state kept alive for the rest of the process. Holding
-   /// them here (instead of leaking each hook as soon as it attaches) lets a
-   /// failed install roll back every hook that was attached before it.
-   struct Installed {
-      _width_hook:   InlineHook,
-      _column_hook:  InlineHook,
-      _publish_hook: InlineHook,
-      _render_thunk: TrampolinePage,
-      gate:          usize,
-      applied:       u8,
+   /// Hooks and patch state kept alive for the rest of the process. A lazy
+   /// install can fail halfway on a live thread; hooks already attached stay
+   /// here and their trampolines are never zeroed or freed while they are
+   /// reachable, and a retry continues from the next step.
+   struct InstallState {
+      width_hook:   Option<InlineHook>,
+      column_hook:  Option<InlineHook>,
+      publish_hook: Option<InlineHook>,
+      render_thunk: Option<TrampolinePage>,
+      call_patched: bool,
+      gate:         usize,
+      applied:      u8,
+      failed:       Option<String>,
    }
 
-   #[derive(Default)]
-   struct InstallState {
-      installed: Option<Installed>,
-      failed:    Option<String>,
+   enum InstallFailure {
+      Busy(String),
+      Permanent(String),
    }
 
    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -109,7 +124,9 @@ mod imp {
    }
 
    fn is_configured() -> bool {
-      BASE_LIVE.load(Ordering::Acquire) != 0 && SIGS.get().is_some()
+      BASE_LIVE.load(Ordering::Acquire) != 0
+         && SIGS.get().is_some()
+         && !FAILED.load(Ordering::Acquire)
    }
 
    type WidthFn = unsafe extern "C" fn(*const c_void, *const c_void) -> f32;
@@ -172,25 +189,30 @@ mod imp {
       BASE_LIVE.store(base_live, Ordering::Release);
    }
 
-   fn reset_trampolines() {
-      WIDTH_TRAMPOLINE.store(0, Ordering::Release);
-      COLUMN_TRAMPOLINE.store(0, Ordering::Release);
-      PUBLISH_TRAMPOLINE.store(0, Ordering::Release);
-      RAIL_FN.store(0, Ordering::Release);
+   fn hook_failure(what: &str, err: HookError) -> InstallFailure {
+      let msg = format!("sidebar_collapse: {what} failed: {err}");
+      if matches!(err, HookError::Busy { .. }) {
+         InstallFailure::Busy(msg)
+      } else {
+         InstallFailure::Permanent(msg)
+      }
    }
 
-   /// Installs the sidebar layout hooks on first use. On failure every hook
-   /// attached so far is dropped, which restores its original bytes.
-   fn install_locked(state: &mut InstallState) -> Result<(), String> {
-      if state.installed.is_some() {
+   /// Installs the sidebar layout hooks on first use. Steps that already
+   /// succeeded stay in `state` across retries; a live hook is never dropped
+   /// or have its trampoline slot zeroed from a later error.
+   fn install_locked(state: &mut InstallState) -> Result<(), InstallFailure> {
+      if state.call_patched {
          return Ok(());
       }
-      let sigs = SIGS
-         .get()
-         .ok_or_else(|| "sidebar_collapse: not initialized".to_owned())?;
+      let sigs = SIGS.get().ok_or_else(|| {
+         InstallFailure::Permanent("sidebar_collapse: not initialized".to_owned())
+      })?;
       let base_live = BASE_LIVE.load(Ordering::Acquire);
       if base_live == 0 {
-         return Err("sidebar_collapse: missing image base".to_owned());
+         return Err(InstallFailure::Permanent(
+            "sidebar_collapse: missing image base".to_owned(),
+         ));
       }
       let width = base_live.wrapping_add(sigs.width_rva as usize);
       let column = base_live.wrapping_add(sigs.column_rva as usize);
@@ -198,85 +220,83 @@ mod imp {
       let rail = base_live.wrapping_add(sigs.rail_rva as usize);
       let call_site = base_live.wrapping_add(sigs.render_call_rva as usize);
       let gate = base_live.wrapping_add(sigs.gate_rva as usize);
+      state.gate = gate;
 
       // The host DLL can sit more than 2 GiB from Discord's text, so a direct
       // rel32 call patch cannot reach the detour. Place a tiny absolute jump
       // thunk within 2 GiB of the call site and point the call at it.
-      let mut thunk_code = vec![0xFF, 0x25, 0x00, 0x00, 0x00, 0x00];
-      thunk_code
-         .extend_from_slice(&(publish_width_detour as *const () as usize as u64).to_le_bytes());
-      let thunk = TrampolinePage::from_builder_near(call_site, 64, |_| Ok(thunk_code))
-         .map_err(|e| format!("sidebar_collapse: render thunk failed: {e}"))?;
-      let thunk_va = thunk.as_ptr() as usize;
-      let call_disp = i32::try_from(thunk_va as i64 - (call_site as i64 + 5))
-         .map_err(|_| "sidebar_collapse: render thunk out of range".to_owned())?;
-
-      // SAFETY: `width` is the validated `SidebarResize::width` prologue found
-      // by `phencord-sigscan`, and `width_detour` matches its ABI.
-      let width_hook = match unsafe {
-         InlineHook::attach_into(width, width_detour as *const () as usize, &WIDTH_TRAMPOLINE)
-      } {
-         Ok(hook) => hook,
-         Err(e) => {
-            reset_trampolines();
-            return Err(format!("sidebar_collapse: width hook failed: {e}"));
-         },
-      };
-      // SAFETY: `column` is the validated sidebar column prologue found by
-      // `phencord-sigscan`, and `column_detour` matches its ABI.
-      let column_hook = match unsafe {
-         InlineHook::attach_into(
-            column,
-            column_detour as *const () as usize,
-            &COLUMN_TRAMPOLINE,
-         )
-      } {
-         Ok(hook) => hook,
-         Err(e) => {
-            drop(width_hook);
-            reset_trampolines();
-            return Err(format!("sidebar_collapse: column hook failed: {e}"));
-         },
-      };
-      // SAFETY: `publish` is the validated sidebar publish prologue found by
-      // `phencord-sigscan`, and `publish_detour` matches its ABI.
-      let publish_hook = match unsafe {
-         InlineHook::attach_into(
-            publish,
-            publish_detour as *const () as usize,
-            &PUBLISH_TRAMPOLINE,
-         )
-      } {
-         Ok(hook) => hook,
-         Err(e) => {
-            drop(column_hook);
-            drop(width_hook);
-            reset_trampolines();
-            return Err(format!("sidebar_collapse: publish hook failed: {e}"));
-         },
-      };
-      // SAFETY: `call_site` is the validated `call rel32` in
-      // `Workspace::render` located by `phencord-sigscan`, and the thunk lies
-      // within rel32 reach.
-      if let Err(e) = unsafe { phencord_hook::patch_bytes(call_site + 1, &call_disp.to_le_bytes()) }
-      {
-         drop(publish_hook);
-         drop(column_hook);
-         drop(width_hook);
-         reset_trampolines();
-         return Err(format!("sidebar_collapse: render call patch failed: {e}"));
+      if state.render_thunk.is_none() {
+         let mut thunk_code = vec![0xFF, 0x25, 0x00, 0x00, 0x00, 0x00];
+         thunk_code
+            .extend_from_slice(&(publish_width_detour as *const () as usize as u64).to_le_bytes());
+         let thunk =
+            TrampolinePage::from_builder_near(call_site, 64, |_| Ok(thunk_code)).map_err(|e| {
+               InstallFailure::Permanent(format!("sidebar_collapse: render thunk failed: {e}"))
+            })?;
+         state.render_thunk = Some(thunk);
       }
+      let thunk_va = state
+         .render_thunk
+         .as_ref()
+         .expect("render thunk was just prepared")
+         .as_ptr() as usize;
+      let call_disp = i32::try_from(thunk_va as i64 - (call_site as i64 + 5)).map_err(|_| {
+         InstallFailure::Permanent("sidebar_collapse: render thunk out of range".to_owned())
+      })?;
 
+      if state.width_hook.is_none() {
+         // SAFETY: `width` is the validated `SidebarResize::width` prologue
+         // found by `phencord-sigscan`, and `width_detour` matches its ABI.
+         let hook = unsafe {
+            InlineHook::attach_into(width, width_detour as *const () as usize, &WIDTH_TRAMPOLINE)
+         }
+         .map_err(|e| hook_failure("width hook", e))?;
+         state.width_hook = Some(hook);
+      }
+      if state.column_hook.is_none() {
+         // SAFETY: `column` is the validated sidebar column prologue found by
+         // `phencord-sigscan`, and `column_detour` matches its ABI.
+         let hook = unsafe {
+            InlineHook::attach_into(
+               column,
+               column_detour as *const () as usize,
+               &COLUMN_TRAMPOLINE,
+            )
+         }
+         .map_err(|e| hook_failure("column hook", e))?;
+         state.column_hook = Some(hook);
+      }
+      if state.publish_hook.is_none() {
+         // SAFETY: `publish` is the validated sidebar publish prologue found
+         // by `phencord-sigscan`, and `publish_detour` matches its ABI.
+         let hook = unsafe {
+            InlineHook::attach_into(
+               publish,
+               publish_detour as *const () as usize,
+               &PUBLISH_TRAMPOLINE,
+            )
+         }
+         .map_err(|e| hook_failure("publish hook", e))?;
+         state.publish_hook = Some(hook);
+      }
+      if !state.call_patched {
+         // SAFETY: `call_site` is the validated `call rel32` in
+         // `Workspace::render` located by `phencord-sigscan`, and the thunk
+         // lies within rel32 reach.
+         if let Err(err) =
+            unsafe { phencord_hook::patch_bytes(call_site + 1, &call_disp.to_le_bytes()) }
+         {
+            return Err(hook_failure("render call patch", err));
+         }
+         state.call_patched = true;
+      }
       RAIL_FN.store(rail, Ordering::Release);
-      state.installed = Some(Installed {
-         _width_hook: width_hook,
-         _column_hook: column_hook,
-         _publish_hook: publish_hook,
-         _render_thunk: thunk,
-         gate,
-         applied: 0,
-      });
       log::info!("sidebar_collapse: hooks active");
+      health::set_subsystem(
+         "sidebar_collapse",
+         HookState::Active,
+         "sidebar layout hooks active",
+      );
       Ok(())
    }
 
@@ -310,6 +330,13 @@ mod imp {
    /// Applies the pending gate byte outside the WASM bridge lock. Returns
    /// `true` when the layout changed and the UI should refresh.
    pub(crate) fn flush_pending() -> bool {
+      if !PENDING.load(Ordering::Acquire) {
+         return false;
+      }
+      // Take `INSTALL` before clearing `PENDING` and reading `COLLAPSED`, so a
+      // concurrent flush cannot read an older desired state and overwrite the
+      // live gate byte after this one.
+      let mut state = INSTALL.lock().unwrap_or_else(PoisonError::into_inner);
       if !PENDING.swap(false, Ordering::AcqRel) {
          return false;
       }
@@ -318,28 +345,42 @@ mod imp {
       } else {
          0u8
       };
-      let mut state = INSTALL.lock().unwrap_or_else(PoisonError::into_inner);
       if state.failed.is_some() {
          return false;
       }
-      if state.installed.is_none() {
-         if let Err(e) = install_locked(&mut state) {
-            log::warn!("{e}");
-            state.failed = Some(e);
+      if !state.call_patched {
+         if desired == 0 {
+            return false;
+         }
+         if let Err(err) = install_locked(&mut state) {
+            match err {
+               InstallFailure::Busy(msg) => {
+                  log::debug!("sidebar_collapse: install busy, retry later: {msg}");
+                  PENDING.store(true, Ordering::Release);
+               },
+               InstallFailure::Permanent(msg) => {
+                  log::warn!("{msg}");
+                  state.failed = Some(msg.clone());
+                  FAILED.store(true, Ordering::Release);
+                  health::set_subsystem("sidebar_collapse", HookState::Failed, msg);
+                  drop(state);
+                  let mut holders = HOLDERS.lock().unwrap_or_else(PoisonError::into_inner);
+                  holders.clear();
+                  COLLAPSED.store(false, Ordering::Release);
+                  return true;
+               },
+            }
             return false;
          }
       }
-      let Some(installed) = state.installed.as_mut() else {
-         return false;
-      };
-      if installed.applied == desired {
+      if state.gate == 0 || state.applied == desired {
          return false;
       }
-      // SAFETY: `installed.gate` is the immediate byte of the sidebar handle
-      // gate located by `phencord-sigscan` in the live image.
-      match unsafe { phencord_hook::patch_bytes(installed.gate, &[desired]) } {
+      // SAFETY: `state.gate` is the immediate byte of the sidebar handle gate
+      // located by `phencord-sigscan` in the live image.
+      match unsafe { phencord_hook::patch_bytes(state.gate, &[desired]) } {
          Ok(_) => {
-            installed.applied = desired;
+            state.applied = desired;
             true
          },
          Err(e) => {
@@ -362,6 +403,7 @@ mod imp {
 }
 
 #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+#[cfg_attr(test, allow(dead_code))]
 mod imp {
    use phencord_sigscan::SidebarCollapseSigs;
 
@@ -382,6 +424,7 @@ mod imp {
    pub(crate) fn clear_plugin(_plugin_id: &str) {}
 }
 
+#[cfg_attr(test, allow(unused_imports))]
 pub(crate) use imp::{
    clear_plugin,
    flush_pending,

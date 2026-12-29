@@ -37,6 +37,7 @@ mod presence;
 mod relative_time;
 #[cfg(test)] mod relative_time_tests;
 mod sidebar_collapse;
+#[cfg(test)] mod sidebar_collapse_tests;
 mod sticker_pick;
 mod taskbar_badge;
 mod telemetry;
