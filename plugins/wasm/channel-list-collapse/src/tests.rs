@@ -57,16 +57,32 @@ fn header_ops(h: &mut TestHarnessV2<ChannelListCollapse>) -> Vec<UiOp> {
    h.dispatch_ui(&node(CHANNEL_HEADER_ID, None, TARGET_HEADER))
 }
 
-fn sidebar_hidden(h: &mut TestHarnessV2<ChannelListCollapse>) -> bool {
-   h.dispatch_ui(&node(SIDEBAR_NAV_ID, None, TARGET_SIDEBAR)) == vec![UiOp::Hide]
-}
-
 fn channels_hidden(h: &mut TestHarnessV2<ChannelListCollapse>) -> bool {
    h.dispatch_ui(&node(CHANNELS_ID, None, TARGET_CHANNELS)) == vec![UiOp::Hide]
 }
 
+fn resize_handle_hidden(h: &mut TestHarnessV2<ChannelListCollapse>) -> bool {
+   h.dispatch_ui(&node(CHANNEL_SIDEBAR_ID, None, TARGET_CHANNEL_SIDEBAR)) == vec![UiOp::Hide]
+}
+
 fn user_panels_hidden(h: &mut TestHarnessV2<ChannelListCollapse>) -> bool {
    h.dispatch_ui(&node(USER_PANELS_HOST_ID, None, TARGET_USER_PANELS_HOST)) == vec![UiOp::Hide]
+}
+
+/// Asserts that host-driven sidebar collapse is active and leaves `channels`
+/// unhidden so `channel-list-box` keeps drawing across server switches.
+fn assert_host_collapsed(h: &mut TestHarnessV2<ChannelListCollapse>) {
+   assert!(h.host().sidebar_collapsed);
+   assert!(user_panels_hidden(h));
+   assert!(resize_handle_hidden(h));
+   assert!(!channels_hidden(h));
+}
+
+fn assert_fully_open(h: &mut TestHarnessV2<ChannelListCollapse>) {
+   assert!(!h.host().sidebar_collapsed);
+   assert!(!user_panels_hidden(h));
+   assert!(!resize_handle_hidden(h));
+   assert!(!channels_hidden(h));
 }
 
 fn toggle_action() -> UiActionEvent {
@@ -106,15 +122,20 @@ fn manifest_matches_catalog() {
       UiTarget::Leaf(UiLeafTarget::IdOrAutomation(CHANNEL_HEADER_ID.to_owned())),
       UiTarget::Leaf(UiLeafTarget::Id(CHANNEL_LIST_BOX_ID.to_owned())),
       UiTarget::Leaf(UiLeafTarget::Id(DM_LIST_BOX_ID.to_owned())),
-      UiTarget::Leaf(UiLeafTarget::Id(SIDEBAR_NAV_ID.to_owned())),
       UiTarget::Leaf(UiLeafTarget::Id(CHANNELS_ID.to_owned())),
       UiTarget::Leaf(UiLeafTarget::Id(CHANNEL_SIDEBAR_ID.to_owned())),
       UiTarget::Leaf(UiLeafTarget::Id(USER_PANELS_HOST_ID.to_owned())),
    ]);
+   assert!(
+      !collapse_targets()
+         .iter()
+         .any(|t| matches!(t, UiTarget::Leaf(UiLeafTarget::Id(id)) if id == "sidebar-nav")),
+      "sidebar-nav must never be targeted or hidden"
+   );
 }
 
 #[test]
-fn enable_registers_targets_and_keybind() {
+fn enable_registers_targets_keybind_and_probes_host_hooks() {
    let mut h = TestHarnessV2::<ChannelListCollapse>::new();
    h.enable().unwrap();
    assert_eq!(h.host().ui_targets, collapse_targets());
@@ -122,9 +143,15 @@ fn enable_registers_targets_and_keybind() {
       key:       ChordKey::Backspace,
       modifiers: KeyModifiers::CTRL | KeyModifiers::SHIFT,
    },]);
+   // `apply_enable` must probe the host with `set_sidebar_collapsed(false)` so
+   // hook availability is known before any click.
+   assert_eq!(h.host().sidebar_collapse_calls, vec![false]);
+   assert!(!h.host().sidebar_collapsed);
+
    h.disable();
    assert!(h.host().ui_targets.is_empty());
    assert!(h.host().keybinds.is_empty());
+   assert!(!h.host().sidebar_collapsed);
 }
 
 #[test]
@@ -138,20 +165,18 @@ fn the_button_collapses_and_opens_the_channel_list_of_one_server() {
       button_tooltip(&header_ops(&mut h)),
       Some("Hide channel list".to_owned())
    );
-   assert!(!sidebar_hidden(&mut h));
+   assert_fully_open(&mut h);
 
    h.dispatch_ui_action(&toggle_action());
    assert_eq!(
       button_tooltip(&header_ops(&mut h)),
       Some("Show channel list".to_owned())
    );
-   assert!(sidebar_hidden(&mut h));
-   assert!(user_panels_hidden(&mut h));
-   assert!(h.host().sidebar_collapsed);
+   assert_host_collapsed(&mut h);
 
    // The other server keeps its own list open.
    open_server(&mut h, GARDEN);
-   assert!(!sidebar_hidden(&mut h));
+   assert_fully_open(&mut h);
    assert_eq!(
       button_tooltip(&header_ops(&mut h)),
       Some("Hide channel list".to_owned())
@@ -159,14 +184,74 @@ fn the_button_collapses_and_opens_the_channel_list_of_one_server() {
 
    // Going back to the first server shows it collapsed again.
    open_server(&mut h, OWLS);
-   assert!(sidebar_hidden(&mut h));
-   assert!(user_panels_hidden(&mut h));
+   assert_host_collapsed(&mut h);
 
    // A second click opens it again.
    h.dispatch_ui_action(&toggle_action());
-   assert!(!sidebar_hidden(&mut h));
-   assert!(!user_panels_hidden(&mut h));
-   assert!(!h.host().sidebar_collapsed);
+   assert_fully_open(&mut h);
+}
+
+#[test]
+fn switching_from_a_collapsed_server_to_an_open_one_and_back_updates_active_guild() {
+   let mut h = TestHarnessV2::<ChannelListCollapse>::new();
+   h.enable().unwrap();
+
+   // Collapse server A (`OWLS`).
+   open_server(&mut h, OWLS);
+   h.dispatch_ui_action(&toggle_action());
+   assert_host_collapsed(&mut h);
+   assert_eq!(h.plugin().active_guild(), Some(OWLS_ID));
+
+   // In Discord Phoenix, hiding `channels` or `sidebar-nav` suppresses child
+   // layout, so `channel-list-box` would never draw when switching to server B.
+   // Model that parent-child rule explicitly: deliver `channel-list-box` for
+   // server B only if `channels` was NOT hidden.
+   if !channels_hidden(&mut h) {
+      open_server(&mut h, GARDEN);
+   }
+
+   assert_eq!(h.plugin().active_guild(), Some(GARDEN_ID));
+   assert_fully_open(&mut h);
+   assert_eq!(
+      button_tooltip(&header_ops(&mut h)),
+      Some("Hide channel list".to_owned())
+   );
+
+   // Toggling on server B must change server B's memory and leave server A
+   // collapsed.
+   h.dispatch_ui_action(&toggle_action());
+   assert!(h.plugin().is_collapsed(GARDEN_ID));
+   assert!(h.plugin().is_collapsed(OWLS_ID));
+   assert_host_collapsed(&mut h);
+
+   // Open server B again, then switch back to server A: A must still be
+   // collapsed and B must stay open.
+   h.dispatch_ui_action(&toggle_action());
+   assert!(!h.plugin().is_collapsed(GARDEN_ID));
+   assert!(h.plugin().is_collapsed(OWLS_ID));
+   assert_fully_open(&mut h);
+
+   if !channels_hidden(&mut h) {
+      open_server(&mut h, OWLS);
+   }
+   assert_eq!(h.plugin().active_guild(), Some(OWLS_ID));
+   assert_host_collapsed(&mut h);
+   assert_eq!(
+      button_tooltip(&header_ops(&mut h)),
+      Some("Show channel list".to_owned())
+   );
+
+   // Switching from collapsed server A to DMs opens the column, and returning
+   // to A collapses it again.
+   open_dms(&mut h);
+   assert_eq!(h.plugin().active_guild(), None);
+   assert_fully_open(&mut h);
+
+   if !channels_hidden(&mut h) {
+      open_server(&mut h, OWLS);
+   }
+   assert_eq!(h.plugin().active_guild(), Some(OWLS_ID));
+   assert_host_collapsed(&mut h);
 }
 
 #[test]
@@ -182,19 +267,19 @@ fn the_shortcut_toggles_and_other_keys_do_not() {
       },
       gesture_token: 1,
    });
-   assert!(!sidebar_hidden(&mut h));
+   assert_fully_open(&mut h);
 
    let chord = chord_for("ctrl-shift-backspace").unwrap();
    h.dispatch_keybind(&KeybindEvent {
       chord,
       gesture_token: 2,
    });
-   assert!(sidebar_hidden(&mut h));
+   assert_host_collapsed(&mut h);
    h.dispatch_keybind(&KeybindEvent {
       chord,
       gesture_token: 3,
    });
-   assert!(!sidebar_hidden(&mut h));
+   assert_fully_open(&mut h);
 }
 
 #[test]
@@ -203,14 +288,13 @@ fn direct_messages_are_not_collapsed() {
    h.enable().unwrap();
    open_server(&mut h, OWLS);
    h.dispatch_ui_action(&toggle_action());
-   assert!(sidebar_hidden(&mut h));
+   assert_host_collapsed(&mut h);
 
    open_dms(&mut h);
-   assert!(!sidebar_hidden(&mut h));
-   assert!(!h.host().sidebar_collapsed);
+   assert_fully_open(&mut h);
    assert!(header_ops(&mut h).is_empty());
    h.dispatch_ui_action(&toggle_action());
-   assert!(!sidebar_hidden(&mut h));
+   assert_fully_open(&mut h);
 }
 
 #[test]
@@ -222,7 +306,7 @@ fn the_button_can_be_hidden_in_the_settings() {
    assert!(header_ops(&mut h).is_empty());
    // The shortcut still works.
    h.dispatch_ui_action(&toggle_action());
-   assert!(sidebar_hidden(&mut h));
+   assert_host_collapsed(&mut h);
 }
 
 #[test]
@@ -236,26 +320,49 @@ fn the_channel_list_alone_can_be_collapsed() {
    );
    h.dispatch_ui_action(&toggle_action());
    assert!(channels_hidden(&mut h));
-   assert!(!sidebar_hidden(&mut h));
-   // Channel list only: the user panel stays and the outer sidebar is not
-   // collapsed.
+   // Channel list only: the user panel and resize handle stay and the outer
+   // sidebar is not collapsed.
+   assert!(!resize_handle_hidden(&mut h));
    assert!(!user_panels_hidden(&mut h));
    assert!(!h.host().sidebar_collapsed);
 }
 
 #[test]
-fn without_host_collapse_only_the_channel_list_hides() {
+fn without_host_collapse_only_the_channel_list_hides_and_servers_still_switch() {
    let mut h = TestHarnessV2::<ChannelListCollapse>::new();
    h.host_mut().sidebar_collapse_unavailable = true;
    h.enable().unwrap();
+   assert_eq!(h.host().sidebar_collapse_calls, vec![false]);
+
    open_server(&mut h, OWLS);
    h.dispatch_ui_action(&toggle_action());
-   // No host layout collapse: the channel list hides, the sidebar column,
-   // user panel and controls stay visible.
+   // No host layout collapse: only `channels` hides; `channel-list-box`, the
+   // user panel and the resize handle stay visible.
    assert!(channels_hidden(&mut h));
-   assert!(!sidebar_hidden(&mut h));
+   assert!(!resize_handle_hidden(&mut h));
    assert!(!user_panels_hidden(&mut h));
    assert!(!h.host().sidebar_collapsed);
+
+   // Switching to an open server and back still tracks each server cleanly.
+   open_server(&mut h, GARDEN);
+   assert_eq!(h.plugin().active_guild(), Some(GARDEN_ID));
+   assert!(!channels_hidden(&mut h));
+   open_server(&mut h, OWLS);
+   assert_eq!(h.plugin().active_guild(), Some(OWLS_ID));
+   assert!(channels_hidden(&mut h));
+}
+
+#[test]
+fn disable_releases_active_host_collapse() {
+   let mut h = TestHarnessV2::<ChannelListCollapse>::new();
+   h.enable().unwrap();
+   open_server(&mut h, OWLS);
+   h.dispatch_ui_action(&toggle_action());
+   assert_host_collapsed(&mut h);
+
+   h.disable();
+   assert!(!h.host().sidebar_collapsed);
+   assert_eq!(h.host().sidebar_collapse_calls, vec![false, true, false]);
 }
 
 #[test]
@@ -279,7 +386,7 @@ fn the_shortcut_can_be_changed_or_turned_off() {
       },
       gesture_token: 1,
    });
-   assert!(!sidebar_hidden(&mut h));
+   assert_fully_open(&mut h);
 }
 
 #[test]
@@ -305,9 +412,9 @@ fn the_choice_survives_a_restart_per_server() {
       .insert(STORE_KEY.to_owned(), stored);
    again.enable().unwrap();
    open_server(&mut again, OWLS);
-   assert!(sidebar_hidden(&mut again));
+   assert_host_collapsed(&mut again);
    open_server(&mut again, GARDEN);
-   assert!(!sidebar_hidden(&mut again));
+   assert_fully_open(&mut again);
 }
 
 #[test]
