@@ -36,6 +36,7 @@ mod presence;
 #[cfg(test)] mod presence_tests;
 mod relative_time;
 #[cfg(test)] mod relative_time_tests;
+mod sidebar_collapse;
 mod sticker_pick;
 mod taskbar_badge;
 mod telemetry;
@@ -95,6 +96,10 @@ pub use presence::PresenceLoopSigs;
 use serde::{
    Deserialize,
    Serialize,
+};
+pub use sidebar_collapse::{
+   SidebarCollapseSigs,
+   locate_sidebar_collapse,
 };
 pub(crate) use taskbar_badge::anchor_vas as taskbar_badge_anchor_vas;
 pub use telemetry::{

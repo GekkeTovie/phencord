@@ -191,6 +191,28 @@ fn full_reports_satisfy_win_x64_and_osx_arm64_promises_and_catch_regressions() {
    assert!(md.contains("ImageZoom"));
 }
 
+#[test]
+fn channel_list_collapse_is_partly_without_host_sidebar_collapse() {
+   let catalog = load_catalog_from(&repo_root()).expect("catalog must load");
+   let plugin = catalog
+      .iter()
+      .find(|p| p.id == "channelListCollapse")
+      .expect("channelListCollapse row");
+   let mut report = full_report_with_wave3();
+   let status = |report: &ScanReport, platform: TargetPlatform| {
+      let scan = ScanAvailability::from_report(report);
+      match evaluate_plugin(plugin, platform, &scan, &ExtraScan::from_report(report)) {
+         PluginStatus::Works => "works",
+         PluginStatus::Partly { .. } => "partly",
+         PluginStatus::Broken { .. } => "broken",
+      }
+   };
+   assert_eq!(status(&report, TargetPlatform::WINDOWS_X64), "works");
+   assert_eq!(status(&report, TargetPlatform::MACOS_ARM64), "partly");
+   report.sidebar_collapse = Err("signature not found".to_owned());
+   assert_eq!(status(&report, TargetPlatform::WINDOWS_X64), "partly");
+}
+
 /// Takes away the places in Discord that a grant of a plugin stands for.
 fn take_away(scan: &mut ScanAvailability, grant: GrantV2) -> bool {
    let place = match grant {

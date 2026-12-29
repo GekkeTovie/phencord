@@ -23,7 +23,10 @@ pub(crate) mod rest_intercept;
 #[forbid(unsafe_code)] pub(crate) mod rpc_ipc;
 pub(crate) mod self_update;
 mod settings;
-#[cfg_attr(not(target_os = "windows"), forbid(unsafe_code))]
+#[cfg_attr(
+   not(all(target_os = "windows", target_arch = "x86_64")),
+   forbid(unsafe_code)
+)]
 pub(crate) mod sidebar_collapse;
 #[cfg_attr(not(target_os = "windows"), forbid(unsafe_code))]
 pub(crate) mod spotify;

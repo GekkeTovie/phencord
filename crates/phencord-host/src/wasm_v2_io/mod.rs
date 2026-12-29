@@ -21,6 +21,11 @@ pub(crate) mod ui_table;
 
 #[cfg(test)] mod tests;
 
+/// Marks the deferred sidebar collapse gate patch as pending.
+pub(crate) fn mark_sidebar_collapse_dirty() {
+   deferred::mark_io_dirty(deferred::IO_DIRTY_SIDEBAR_COLLAPSE);
+}
+
 /// Reserved `ui_tap::listen` plugin slot identifying listeners attached by
 /// WASM v0.2 plugins (never collides with native registry indices).
 pub(crate) const WASM_UI_PLUGIN_SLOT: usize = u32::MAX as usize;

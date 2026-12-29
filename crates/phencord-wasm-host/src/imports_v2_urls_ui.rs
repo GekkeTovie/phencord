@@ -100,7 +100,9 @@ impl host_ui_tap::Host for PluginStoreState {
       self
          .backend
          .set_sidebar_collapsed(&self.plugin_id, collapsed)
-         .map_err(host_error_to_wit)
+         .map_err(host_error_to_wit)?;
+      self.owned_v2.has_sidebar_collapsed = collapsed;
+      Ok(())
    }
 
    fn set_ui_text_scopes(
