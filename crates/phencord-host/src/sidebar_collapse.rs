@@ -20,23 +20,25 @@
 //! leaked for the lifetime of the process (never dropped or rolled back) so no
 //! live thread can ever return into a freed trampoline.
 
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
+use std::cell::Cell;
+use std::sync::atomic::{
+   AtomicBool,
+   Ordering,
+};
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 use std::sync::{
    Mutex,
    PoisonError,
 };
-use std::{
-   cell::Cell,
-   sync::atomic::{
-      AtomicBool,
-      Ordering,
-   },
-};
 
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
 use phencord_common::health::HookState;
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
 use phencord_hook::HookError;
 use phencord_sigscan::SidebarCollapseSigs;
 
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
 thread_local! {
    /// Nesting depth of active `end_drag` calls on the current thread.
    static SAVING_DEPTH: Cell<u32> = const { Cell::new(0) };
@@ -44,8 +46,10 @@ thread_local! {
 
 /// RAII guard marking the current thread as inside `end_drag` so
 /// `width_detour` returns the real stored width instead of the collapsed one.
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
 pub(crate) struct SavingGuard;
 
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
 impl SavingGuard {
    pub(crate) fn enter() -> Self {
       SAVING_DEPTH.with(|depth| depth.set(depth.get().saturating_add(1)));
@@ -53,12 +57,14 @@ impl SavingGuard {
    }
 }
 
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
 impl Drop for SavingGuard {
    fn drop(&mut self) {
       SAVING_DEPTH.with(|depth| depth.set(depth.get().saturating_sub(1)));
    }
 }
 
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
 pub(crate) fn is_saving() -> bool {
    SAVING_DEPTH.with(|depth| depth.get() > 0)
 }
@@ -70,6 +76,7 @@ pub(crate) fn is_saving() -> bool {
 /// `0.0` and `Workspace::render` / `publish` shrink the outer column to the
 /// server rail plus its border. Inside `end_drag`, always returns `real_width`
 /// so dragging or toggling mid-drag never persists the collapsed width.
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
 pub(crate) fn effective_width(
    collapsed: bool,
    saving: bool,
@@ -84,6 +91,7 @@ pub(crate) fn effective_width(
    }
 }
 
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum AttachStatus {
    /// Scanner did not find the sidebar width functions or `init` was not
@@ -100,12 +108,14 @@ pub(crate) enum AttachStatus {
    Failed,
 }
 
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum HookSlot {
    EndDrag,
    Width,
 }
 
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct FlushResult {
    pub(crate) need_redraw:   bool,
@@ -115,6 +125,7 @@ pub(crate) struct FlushResult {
 
 /// Pure state machine driving lazy hook installation, multi-plugin holders,
 /// `HookError::Busy` retries, and permanent failure fallback.
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
 #[derive(Debug)]
 pub(crate) struct Controller {
    base_live:         usize,
@@ -129,6 +140,7 @@ pub(crate) struct Controller {
    logged_busy:       bool,
 }
 
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
 impl Controller {
    pub(crate) const fn new() -> Self {
       Self {
@@ -145,6 +157,7 @@ impl Controller {
       }
    }
 
+   #[cfg(test)]
    pub(crate) fn status(&self) -> AttachStatus {
       self.status
    }
@@ -323,6 +336,7 @@ impl Controller {
    }
 }
 
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 static COLLAPSED: AtomicBool = AtomicBool::new(false);
 static PENDING: AtomicBool = AtomicBool::new(false);
 
