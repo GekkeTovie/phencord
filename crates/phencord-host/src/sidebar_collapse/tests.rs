@@ -50,10 +50,13 @@ fn only_who_saves_the_width_hears_the_real_one_while_the_list_is_hidden() {
 #[test]
 fn nothing_is_hooked_until_a_plugin_asks() {
    let mut state = found();
-   state.forget("somebodyElse");
-   assert!(!state.has_work());
-   let (tried, flushed) = flush(&mut state, |_| Ok(()));
-   assert_eq!((tried, flushed), (vec![], Flushed::default()));
+   for _ in 0..2 {
+      assert!(!state.has_work());
+      let (tried, flushed) = flush(&mut state, |_| Ok(()));
+      assert_eq!((tried, flushed), (vec![], Flushed::default()));
+      // Every plugin that is switched off comes by here.
+      state.forget("somebodyElse");
+   }
 }
 
 #[test]
