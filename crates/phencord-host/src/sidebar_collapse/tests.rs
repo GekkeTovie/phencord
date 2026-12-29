@@ -78,7 +78,7 @@ fn a_plugin_that_is_switched_on_gets_the_hooks_and_end_drag_comes_first() {
       flushed.news.map(|(hooks, _)| hooks),
       Some(HookState::Active)
    );
-   assert!(!flushed.redraw && !state.has_work());
+   assert!(!state.is_hidden() && !state.has_work());
 
    // They are attached once.
    assert!(state.set(PLUGIN, true));
@@ -113,8 +113,9 @@ fn a_busy_function_gets_its_hook_later_and_the_other_one_stays() {
    assert_eq!(tried, [Target::EndDrag, Target::Width]);
    assert_eq!(flushed, Flushed::default());
 
-   // Somebody clicks before the hook is there. That is not lost.
-   assert!(state.set(PLUGIN, true));
+   // Somebody clicks before the hook is there and hears no. The first frame
+   // after the hook came lets the plugin ask again.
+   assert!(!state.set(PLUGIN, true) && !state.is_hidden());
    assert_eq!(
       flush(&mut state, busy),
       (vec![Target::Width], Flushed::default())
@@ -125,14 +126,15 @@ fn a_busy_function_gets_its_hook_later_and_the_other_one_stays() {
       flushed.news.map(|(hooks, _)| hooks),
       Some(HookState::Active)
    );
-   assert!(flushed.redraw && state.is_hidden() && !state.has_work());
+   assert!(flushed.redraw && !state.is_hidden() && !state.has_work());
+   assert!(state.set(PLUGIN, true) && state.is_hidden());
 }
 
 #[test]
 fn a_hook_that_fails_for_good_is_not_tried_again_and_the_plugin_hears_no() {
    for failing in [Target::EndDrag, Target::Width] {
       let mut state = found();
-      assert!(state.set(PLUGIN, true));
+      assert!(state.set(PLUGIN, false) && !state.set(PLUGIN, true));
       let (_, flushed) = flush(&mut state, |target| {
          if target == failing {
             Err(HookError::TrampolineAlloc)

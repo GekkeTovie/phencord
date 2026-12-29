@@ -46,8 +46,8 @@ pub(super) struct State {
    has_end_drag: bool,
    /// The plugins that have asked, and whether they want the list hidden.
    plugins:      BTreeMap<String, bool>,
-   /// The list came or went and the window does not show it yet.
-   has_changed:  bool,
+   /// The list came or went, or a plugin may ask for that from now on.
+   needs_redraw: bool,
 }
 
 #[derive(Debug, Default, PartialEq)]
@@ -63,7 +63,7 @@ impl State {
          hooks:        Hooks::Nowhere,
          has_end_drag: false,
          plugins:      BTreeMap::new(),
-         has_changed:  false,
+         needs_redraw: false,
       }
    }
 
@@ -79,21 +79,21 @@ impl State {
    }
 
    pub(super) fn has_work(&self) -> bool {
-      self.hooks == Hooks::Wanted || self.has_changed
+      self.hooks == Hooks::Wanted || self.needs_redraw
    }
 
-   /// Returns `false` when the list cannot be hidden here.
+   /// Returns `false` when the list cannot be hidden, or not yet. A plugin that
+   /// hears that has to ask again, so it never takes the list for hidden when
+   /// the hooks do not come after all.
    pub(super) fn set(&mut self, plugin: &str, hidden: bool) -> bool {
-      if matches!(self.hooks, Hooks::Nowhere | Hooks::Failed) {
-         return false;
-      }
-      self.change(|plugins| {
-         plugins.insert(plugin.to_owned(), hidden);
-      });
       if self.hooks == Hooks::Unused {
          self.hooks = Hooks::Wanted;
       }
-      true
+      let is_possible = !hidden || self.hooks == Hooks::Attached;
+      self.change(|plugins| {
+         plugins.insert(plugin.to_owned(), hidden && is_possible);
+      });
+      is_possible
    }
 
    /// The plugin is off now.
@@ -109,7 +109,7 @@ impl State {
    fn change(&mut self, change: impl FnOnce(&mut BTreeMap<String, bool>)) {
       let was_hidden = self.is_hidden();
       change(&mut self.plugins);
-      self.has_changed |= self.is_hidden() != was_hidden;
+      self.needs_redraw |= self.is_hidden() != was_hidden;
    }
 
    /// Attaches the hooks when somebody waits for them. A function that is busy
@@ -120,6 +120,7 @@ impl State {
          match self.attach_all(attach) {
             Ok(()) => {
                self.hooks = Hooks::Attached;
+               self.needs_redraw = true;
                news = Some((HookState::Active, "hooks active".to_owned()));
             },
             Err(HookError::Busy { .. }) => return Flushed::default(),
@@ -130,13 +131,12 @@ impl State {
                   "end_drag"
                };
                self.hooks = Hooks::Failed;
-               self.change(BTreeMap::clear);
                news = Some((HookState::Failed, format!("no hook on {what}: {e}")));
             },
          }
       }
       Flushed {
-         redraw: std::mem::take(&mut self.has_changed),
+         redraw: std::mem::take(&mut self.needs_redraw),
          news,
       }
    }

@@ -144,8 +144,8 @@ pub(crate) fn init(base: usize, sigs: &SidebarCollapseSigs) {
 }
 
 /// Hides the channel list for `plugin`, or shows it again. Returns `false` when
-/// that is not possible in this Discord. Any call asks for the hooks, so a
-/// plugin that asks when it is switched on knows before the first click.
+/// this Discord does not let it be hidden, or not before the hooks are there.
+/// Any call asks for them, so a plugin should make one when it is switched on.
 pub(crate) fn set_collapsed(plugin: &str, collapsed: bool) -> bool {
    let mut state = state();
    let is_possible = state.set(plugin, collapsed);
@@ -248,15 +248,19 @@ mod tests {
       let is_flush_due = || io::dirty_io_flags_for_tests() & IO_DIRTY_SIDEBAR_COLLAPSE != 0;
       io::reset_for_tests();
       state().found();
+      assert!(!set_collapsed("plugin", true), "without the hooks");
+      assert!(is_flush_due());
+      state().flush(|_| Ok(()));
       assert!(set_collapsed("plugin", true));
-      assert!(state().is_hidden() && is_flush_due());
+      assert!(state().is_hidden());
 
+      state().flush(|_| Ok(()));
       io::reset_for_tests();
       io::revoke_plugin("plugin");
       assert!(!state().is_hidden() && is_flush_due());
 
-      // Leaves no work behind for the tests that look at the same flags.
-      state().flush(|_| Ok(()));
+      // Leaves nothing behind for the tests that look at the same flags.
+      *state() = State::new();
       io::reset_for_tests();
    }
 }

@@ -247,6 +247,10 @@ impl ChannelListCollapse {
    /// Tells the host layout library whether the outer sidebar column should
    /// collapse. Only the whole-sidebar target needs it; the channel-list-only
    /// target keeps the outer sidebar and hides just the list.
+   ///
+   /// The host says no where it cannot do that, and also until its hooks are
+   /// there. So a hidden list asks again in every frame and hides just itself
+   /// meanwhile.
    fn sync_host_collapse(&mut self, cx: &mut CxV2<'_, ChannelListCollapseSettings>) {
       let want =
          self.enabled && cx.settings().collapse_target == "sidebar" && self.active_is_collapsed();
@@ -313,9 +317,11 @@ impl ChannelListCollapse {
       cx.ui_tap().set_ui_targets(&collapse_targets())?;
       self.sync_keybinds(cx);
       self.host_collapsed = false;
-      // Ask the host to attach its sidebar collapse hooks now so their
-      // availability is known before anyone clicks.
-      let _ = cx.ui_tap().set_sidebar_collapsed(false);
+      if cx.settings().collapse_target == "sidebar" {
+         // Ask the host to attach its sidebar collapse hooks now so they are
+         // there before anyone clicks.
+         let _ = cx.ui_tap().set_sidebar_collapsed(false);
+      }
       Ok(())
    }
 
@@ -417,9 +423,9 @@ impl PluginV2 for ChannelListCollapse {
             let guild = guild.to_string();
             if self.active_guild.as_deref() != Some(guild.as_str()) {
                self.active_guild = Some(guild);
-               self.sync_host_collapse(cx);
                let _ = cx.ui().request_refresh();
             }
+            self.sync_host_collapse(cx);
             self.hide_ops(node, cx.settings())
          },
          TARGET_DM_LIST | TARGET_FAVORITES_LIST | TARGET_DISCOVER_NAV => {

@@ -385,13 +385,13 @@ fn switch_with_only_the_list_hidden(h: &mut TestHarnessV2<ChannelListCollapse>) 
 #[test]
 fn the_channel_list_alone_can_be_collapsed() {
    let mut h = TestHarnessV2::<ChannelListCollapse>::new();
-   h.enable().unwrap();
    h.set_setting(
       "collapseTarget",
       SettingValue::String("channels".to_owned()),
    );
+   h.enable().unwrap();
    switch_with_only_the_list_hidden(&mut h);
-   assert_eq!(h.host().sidebar_collapse_calls, vec![false]);
+   assert!(h.host().sidebar_collapse_calls.is_empty(), "needs no hooks");
 }
 
 #[test]
@@ -401,6 +401,24 @@ fn without_host_collapse_only_the_channel_list_hides_and_servers_still_switch() 
    h.enable().unwrap();
    assert_eq!(h.host().sidebar_collapse_calls, vec![false]);
    switch_with_only_the_list_hidden(&mut h);
+}
+
+#[test]
+fn the_whole_column_hides_as_soon_as_the_host_can() {
+   let mut h = TestHarnessV2::<ChannelListCollapse>::new();
+   h.host_mut().sidebar_collapse_unavailable = true;
+   h.enable().unwrap();
+   open_server(&mut h, OWLS);
+   h.dispatch_ui_action(&toggle_action());
+   assert_only_the_list_hidden(&mut h);
+
+   h.host_mut().sidebar_collapse_unavailable = false;
+   assert!(!open_server(&mut h, OWLS));
+   assert_host_collapsed(&mut h);
+   // Nothing is left to ask for in the frames after that.
+   let calls = h.host().sidebar_collapse_calls.len();
+   open_server(&mut h, OWLS);
+   assert_eq!(h.host().sidebar_collapse_calls.len(), calls);
 }
 
 #[test]
