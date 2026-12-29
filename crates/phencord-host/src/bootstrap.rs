@@ -604,12 +604,10 @@ mod tests {
       assert!(matches!(state, HookState::Skipped));
 
       report.sidebar_collapse = Ok(phencord_sigscan::SidebarCollapseSigs {
-         width_rva:       1,
-         column_rva:      2,
-         publish_rva:     3,
-         rail_rva:        4,
-         render_call_rva: 5,
-         gate_rva:        6,
+         width_rva:    1,
+         end_drag_rva: 2,
+         rail_rva:     3,
+         border:       1.0,
       });
       let (state, _) = sidebar_collapse_boot_state(&report);
       assert!(matches!(state, HookState::Skipped));

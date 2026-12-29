@@ -81,7 +81,9 @@ pub(crate) fn flush_deferred_io_side_effects() {
          crate::plugins::api::HookCaps::UI,
       ));
    }
+   #[cfg_attr(test, allow(unused_mut))]
    let mut need_ui_refresh = (dirty & IO_DIRTY_UI_REFRESH) != 0;
+   #[cfg(not(test))]
    if (dirty & IO_DIRTY_SIDEBAR_COLLAPSE) != 0 {
       if crate::sidebar_collapse::flush_pending() {
          need_ui_refresh = true;

@@ -326,12 +326,10 @@ pub(super) fn sample_scan_report_full() -> ScanReport {
       actions:          Ok(sample_action_sigs_full()),
       menus:            Ok(super::tests_availability_menus::sample_menu_sigs_full()),
       sidebar_collapse: Ok(phencord_sigscan::SidebarCollapseSigs {
-         width_rva:       0x900,
-         column_rva:      0x910,
-         publish_rva:     0x920,
-         rail_rva:        0x930,
-         render_call_rva: 0x940,
-         gate_rva:        0x950,
+         width_rva:    0x900,
+         end_drag_rva: 0x910,
+         rail_rva:     0x920,
+         border:       1.0,
       }),
    }
 }

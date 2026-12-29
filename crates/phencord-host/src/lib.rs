@@ -24,7 +24,7 @@ pub(crate) mod rest_intercept;
 pub(crate) mod self_update;
 mod settings;
 #[cfg_attr(
-   not(all(target_os = "windows", target_arch = "x86_64")),
+   not(any(target_os = "macos", target_os = "windows")),
    forbid(unsafe_code)
 )]
 pub(crate) mod sidebar_collapse;

@@ -1,129 +1,389 @@
 //! Host-side outer channel sidebar collapse for Discord Phoenix.
 //!
-//! The workspace sidebar column is a `SidebarResize` pane rather than a GPUI
-//! element with an id, so a WASM UI tap cannot hide it. This module lets a
-//! plugin ask the host to collapse that column to the server rail. It keeps
-//! the stored width intact and only reports the collapsed width to the layout
-//! paths (column, publish, and the inlined publish call in
-//! `Workspace::render`).
+//! Discord stores the total sidebar column width (server rail + channel list +
+//! border) in `SidebarResize` and reads it through `width(workspace, app) ->
+//! f32`. Its callers are `Workspace::render`, `column` (`width - rail() -
+//! border`), `publish`, and `end_drag` (which saves the width to settings when
+//! a drag finishes).
 //!
-//! Hook sites come from `phencord-sigscan`, which locates every address in the
-//! live binary and fails when a signature is missing. Hooks attach lazily the
-//! first time a plugin asks for a collapse, so disabled plugins attach nothing
-//! at boot. The gate patch runs after the WASM bridge lock is released and is
-//! retried while the target is busy.
+//! Two inline hooks (`end_drag` first, then `width`) handle every caller on
+//! both macOS and Windows (ARM64 and x86_64) with zero byte patches and zero
+//! thunks:
+//! - `end_drag_detour` sets a thread-local saving flag while `end_drag` runs so
+//!   saving always reads the real width,
+//! - `width_detour` returns `rail() + border` while collapsed and not saving,
+//!   shrinking the column to zero width for `Workspace::render`, `column`, and
+//!   `publish`.
 //!
-//! The layout offsets target Discord Phoenix on Windows x86_64. Other
-//! platforms compile a safe stub so the host and plugin fallback keep
-//! working there.
+//! Hooks attach lazily on the first flush after an enabled plugin calls
+//! `set_sidebar_collapsed`, never at Discord boot. Once attached, a hook is
+//! leaked for the lifetime of the process (never dropped or rolled back) so no
+//! live thread can ever return into a freed trampoline.
 
-#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-mod imp {
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+use std::sync::{
+   Mutex,
+   PoisonError,
+};
+use std::{
+   cell::Cell,
+   sync::atomic::{
+      AtomicBool,
+      Ordering,
+   },
+};
+
+use phencord_common::health::HookState;
+use phencord_hook::HookError;
+use phencord_sigscan::SidebarCollapseSigs;
+
+thread_local! {
+   /// Nesting depth of active `end_drag` calls on the current thread.
+   static SAVING_DEPTH: Cell<u32> = const { Cell::new(0) };
+}
+
+/// RAII guard marking the current thread as inside `end_drag` so
+/// `width_detour` returns the real stored width instead of the collapsed one.
+pub(crate) struct SavingGuard;
+
+impl SavingGuard {
+   pub(crate) fn enter() -> Self {
+      SAVING_DEPTH.with(|depth| depth.set(depth.get().saturating_add(1)));
+      Self
+   }
+}
+
+impl Drop for SavingGuard {
+   fn drop(&mut self) {
+      SAVING_DEPTH.with(|depth| depth.set(depth.get().saturating_sub(1)));
+   }
+}
+
+pub(crate) fn is_saving() -> bool {
+   SAVING_DEPTH.with(|depth| depth.get() > 0)
+}
+
+/// Pure width selection used by `width_detour`.
+///
+/// While `collapsed` and not inside `end_drag` (`saving`), returns
+/// `rail_width + border` so `column` (`width - rail - border`) evaluates to
+/// `0.0` and `Workspace::render` / `publish` shrink the outer column to the
+/// server rail plus its border. Inside `end_drag`, always returns `real_width`
+/// so dragging or toggling mid-drag never persists the collapsed width.
+pub(crate) fn effective_width(
+   collapsed: bool,
+   saving: bool,
+   real_width: f32,
+   rail_width: f32,
+   border: f32,
+) -> f32 {
+   if collapsed && !saving {
+      rail_width + border
+   } else {
+      real_width
+   }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AttachStatus {
+   /// Scanner did not find the sidebar width functions or `init` was not
+   /// called.
+   Unconfigured,
+   /// Scanner results are ready; no enabled plugin has asked for hooks yet.
+   Idle,
+   /// An enabled plugin asked for hooks; waiting for `flush_pending` (or
+   /// retrying after `HookError::Busy`).
+   Pending,
+   /// Both `end_drag` and `width` hooks are attached and active.
+   Active,
+   /// A non-`Busy` attach error occurred; stays permanently unavailable.
+   Failed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum HookSlot {
+   EndDrag,
+   Width,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct FlushResult {
+   pub(crate) need_redraw:   bool,
+   pub(crate) still_pending: bool,
+   pub(crate) health:        Option<(HookState, String)>,
+}
+
+/// Pure state machine driving lazy hook installation, multi-plugin holders,
+/// `HookError::Busy` retries, and permanent failure fallback.
+#[derive(Debug)]
+pub(crate) struct Controller {
+   base_live:         usize,
+   sigs:              Option<SidebarCollapseSigs>,
+   status:            AttachStatus,
+   end_drag_attached: bool,
+   width_attached:    bool,
+   holders:           Vec<String>,
+   collapsed:         bool,
+   redraw_needed:     bool,
+   attach_pending:    bool,
+   logged_busy:       bool,
+}
+
+impl Controller {
+   pub(crate) const fn new() -> Self {
+      Self {
+         base_live:         0,
+         sigs:              None,
+         status:            AttachStatus::Unconfigured,
+         end_drag_attached: false,
+         width_attached:    false,
+         holders:           Vec::new(),
+         collapsed:         false,
+         redraw_needed:     false,
+         attach_pending:    false,
+         logged_busy:       false,
+      }
+   }
+
+   pub(crate) fn status(&self) -> AttachStatus {
+      self.status
+   }
+
+   pub(crate) fn collapsed(&self) -> bool {
+      self.collapsed
+   }
+
+   #[cfg(test)]
+   pub(crate) fn end_drag_attached(&self) -> bool {
+      self.end_drag_attached
+   }
+
+   #[cfg(test)]
+   pub(crate) fn width_attached(&self) -> bool {
+      self.width_attached
+   }
+
+   /// Stores the scanner result and live image base without attaching any
+   /// hooks.
+   pub(crate) fn init(&mut self, base_live: usize, sigs: SidebarCollapseSigs) {
+      if base_live == 0
+         || sigs.width_rva == 0
+         || sigs.end_drag_rva == 0
+         || sigs.rail_rva == 0
+         || !sigs.border.is_finite()
+         || sigs.border <= 0.0
+      {
+         return;
+      }
+      self.base_live = base_live;
+      self.sigs = Some(sigs);
+      if self.status == AttachStatus::Unconfigured {
+         self.status = AttachStatus::Idle;
+      }
+   }
+
+   /// Updates desired collapse state for an enabled `plugin_id` and requests
+   /// lazy hook attachment on first use. Returns `(accepted, mark_dirty)`.
+   pub(crate) fn set_collapsed(&mut self, plugin_id: &str, collapsed: bool) -> (bool, bool) {
+      if matches!(
+         self.status,
+         AttachStatus::Unconfigured | AttachStatus::Failed
+      ) {
+         return (false, false);
+      }
+      if collapsed {
+         if !self.holders.iter().any(|id| id == plugin_id) {
+            self.holders.push(plugin_id.to_owned());
+         }
+      } else {
+         self.holders.retain(|id| id != plugin_id);
+      }
+      let next = !self.holders.is_empty();
+      if next != self.collapsed {
+         self.collapsed = next;
+         self.redraw_needed = true;
+      }
+      if self.status == AttachStatus::Idle {
+         self.status = AttachStatus::Pending;
+         self.attach_pending = true;
+      }
+      let mark_dirty = self.attach_pending || self.redraw_needed;
+      (true, mark_dirty)
+   }
+
+   /// Releases any collapse held by `plugin_id` on disable/revoke without
+   /// triggering lazy hook attachment. Returns `true` when a redraw is needed.
+   pub(crate) fn clear_plugin(&mut self, plugin_id: &str) -> bool {
+      let before = self.holders.len();
+      self.holders.retain(|id| id != plugin_id);
+      if self.holders.len() == before {
+         return false;
+      }
+      let next = !self.holders.is_empty();
+      if next != self.collapsed {
+         self.collapsed = next;
+         self.redraw_needed = true;
+         return true;
+      }
+      false
+   }
+
+   /// Attaches pending hooks (`end_drag` first, then `width`) outside `BRIDGE`
+   /// and consumes any pending redraw flag.
+   pub(crate) fn flush_with<F>(&mut self, mut attach: F) -> FlushResult
+   where
+      F: FnMut(HookSlot, usize, usize, f32) -> Result<(), HookError>,
+   {
+      let mut need_redraw = std::mem::take(&mut self.redraw_needed);
+      let mut health = None;
+
+      if self.attach_pending && self.status == AttachStatus::Pending {
+         let Some(sigs) = self.sigs.clone() else {
+            return self.fail_permanently("sidebar_collapse: missing scanner results", need_redraw);
+         };
+         let end_drag_addr = self.base_live.wrapping_add(sigs.end_drag_rva as usize);
+         let width_addr = self.base_live.wrapping_add(sigs.width_rva as usize);
+         let rail_addr = self.base_live.wrapping_add(sigs.rail_rva as usize);
+         let border = sigs.border;
+
+         if !self.end_drag_attached {
+            match attach(HookSlot::EndDrag, end_drag_addr, rail_addr, border) {
+               Ok(()) => self.end_drag_attached = true,
+               Err(err @ HookError::Busy { .. }) => {
+                  if !self.logged_busy {
+                     self.logged_busy = true;
+                     log::warn!("sidebar_collapse: end_drag hook busy, will retry: {err}");
+                  }
+                  return FlushResult {
+                     need_redraw,
+                     still_pending: true,
+                     health: None,
+                  };
+               },
+               Err(err) => {
+                  let msg = format!("end_drag hook failed: {err}");
+                  return self.fail_permanently(&msg, need_redraw);
+               },
+            }
+         }
+
+         if !self.width_attached {
+            match attach(HookSlot::Width, width_addr, rail_addr, border) {
+               Ok(()) => self.width_attached = true,
+               Err(err @ HookError::Busy { .. }) => {
+                  if !self.logged_busy {
+                     self.logged_busy = true;
+                     log::warn!("sidebar_collapse: width hook busy, will retry: {err}");
+                  }
+                  return FlushResult {
+                     need_redraw,
+                     still_pending: true,
+                     health: None,
+                  };
+               },
+               Err(err) => {
+                  // `end_drag` stays attached as a harmless pass-through until
+                  // Discord exits: never drop an `InlineHook` or clear a live
+                  // trampoline slot while sibling threads may run inside it.
+                  let msg = format!("width hook failed: {err}");
+                  return self.fail_permanently(&msg, need_redraw);
+               },
+            }
+         }
+
+         self.status = AttachStatus::Active;
+         self.attach_pending = false;
+         self.logged_busy = false;
+         log::info!("sidebar_collapse: hooks active");
+         health = Some((HookState::Active, "hooks active".to_owned()));
+         if self.collapsed {
+            need_redraw = true;
+         }
+      }
+
+      FlushResult {
+         need_redraw,
+         still_pending: self.attach_pending || self.redraw_needed,
+         health,
+      }
+   }
+
+   fn fail_permanently(&mut self, msg: &str, need_redraw: bool) -> FlushResult {
+      log::warn!("sidebar_collapse: {msg}");
+      self.status = AttachStatus::Failed;
+      self.attach_pending = false;
+      let was_collapsed = self.collapsed;
+      self.holders.clear();
+      self.collapsed = false;
+      FlushResult {
+         need_redraw:   need_redraw || was_collapsed,
+         still_pending: false,
+         health:        Some((HookState::Failed, msg.to_owned())),
+      }
+   }
+}
+
+static COLLAPSED: AtomicBool = AtomicBool::new(false);
+static PENDING: AtomicBool = AtomicBool::new(false);
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+static STATE: Mutex<Controller> = Mutex::new(Controller::new());
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+mod hooks {
    use std::{
-      cell::Cell,
       ffi::c_void,
-      sync::{
-         Mutex,
-         OnceLock,
-         PoisonError,
-         atomic::{
-            AtomicBool,
-            AtomicUsize,
-            Ordering,
-         },
+      sync::atomic::{
+         AtomicU32,
+         AtomicUsize,
+         Ordering,
       },
    };
 
    use phencord_hook::{
+      HookError,
       InlineHook,
-      memory::TrampolinePage,
    };
-   use phencord_sigscan::SidebarCollapseSigs;
 
-   const RAIL_BORDER: f32 = 1.0;
+   use super::{
+      COLLAPSED,
+      HookSlot,
+      SavingGuard,
+      effective_width,
+      is_saving,
+   };
 
-   static BASE_LIVE: AtomicUsize = AtomicUsize::new(0);
-   static SIGS: OnceLock<SidebarCollapseSigs> = OnceLock::new();
-   static COLLAPSED: AtomicBool = AtomicBool::new(false);
-   static PENDING: AtomicBool = AtomicBool::new(false);
-   static HOLDERS: Mutex<Vec<String>> = Mutex::new(Vec::new());
-   static INSTALL: Mutex<InstallState> = Mutex::new(InstallState {
-      installed: None,
-      failed:    None,
-   });
+   static END_DRAG_TRAMPOLINE: AtomicUsize = AtomicUsize::new(0);
    static WIDTH_TRAMPOLINE: AtomicUsize = AtomicUsize::new(0);
-   static COLUMN_TRAMPOLINE: AtomicUsize = AtomicUsize::new(0);
-   static PUBLISH_TRAMPOLINE: AtomicUsize = AtomicUsize::new(0);
    static RAIL_FN: AtomicUsize = AtomicUsize::new(0);
+   static BORDER_BITS: AtomicU32 = AtomicU32::new(0);
 
-   /// Hooks and patch state kept alive for the rest of the process. Holding
-   /// them here (instead of leaking each hook as soon as it attaches) lets a
-   /// failed install roll back every hook that was attached before it.
-   struct Installed {
-      _width_hook:   InlineHook,
-      _column_hook:  InlineHook,
-      _publish_hook: InlineHook,
-      _render_thunk: TrampolinePage,
-      gate:          usize,
-      applied:       u8,
-   }
-
-   #[derive(Default)]
-   struct InstallState {
-      installed: Option<Installed>,
-      failed:    Option<String>,
-   }
-
-   #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-   enum Layout {
-      Column,
-      Publish,
-   }
-
-   thread_local! {
-      static LAYOUT: Cell<Option<Layout>> = const { Cell::new(None) };
-   }
-
-   struct LayoutGuard(Option<Layout>);
-
-   impl LayoutGuard {
-      fn enter(layout: Layout) -> Self {
-         let previous = LAYOUT.with(|slot| slot.replace(Some(layout)));
-         Self(previous)
-      }
-   }
-
-   impl Drop for LayoutGuard {
-      fn drop(&mut self) {
-         let previous = self.0;
-         LAYOUT.with(|slot| slot.set(previous));
-      }
-   }
-
-   fn layout_active() -> bool {
-      LAYOUT.with(Cell::get).is_some()
-   }
-
-   fn is_collapsed() -> bool {
-      COLLAPSED.load(Ordering::Acquire)
-   }
-
-   fn is_configured() -> bool {
-      BASE_LIVE.load(Ordering::Acquire) != 0 && SIGS.get().is_some()
-   }
-
+   type EndDragFn = unsafe extern "C" fn(*mut c_void, *mut c_void);
    type WidthFn = unsafe extern "C" fn(*const c_void, *const c_void) -> f32;
-   type PublishFn = unsafe extern "C" fn(*const c_void, *const c_void, *const c_void);
    type RailFn = unsafe extern "C" fn() -> f32;
 
-   unsafe extern "C" fn width_detour(ctx: *const c_void, cx: *const c_void) -> f32 {
-      if layout_active() && is_collapsed() {
+   unsafe extern "C" fn end_drag_detour(workspace: *mut c_void, cx: *mut c_void) {
+      let _guard = SavingGuard::enter();
+      let trampoline = END_DRAG_TRAMPOLINE.load(Ordering::Acquire);
+      if trampoline != 0 {
+         // SAFETY: `END_DRAG_TRAMPOLINE` is published by
+         // `InlineHook::attach_into` before the prologue is patched and
+         // points to Discord's original `end_drag` function with matching ABI.
+         unsafe { std::mem::transmute::<usize, EndDragFn>(trampoline)(workspace, cx) };
+      }
+   }
+
+   unsafe extern "C" fn width_detour(workspace: *const c_void, app: *const c_void) -> f32 {
+      let collapsed = COLLAPSED.load(Ordering::Acquire);
+      let saving = is_saving();
+      if collapsed && !saving {
          let rail = RAIL_FN.load(Ordering::Acquire);
          if rail != 0 {
-            // SAFETY: `RAIL_FN` is published once during `install` and points
-            // to Discord's validated rail-width function with this signature.
+            // SAFETY: `RAIL_FN` is published before `width` is hooked and
+            // points to Discord's validated `rail() -> f32` getter.
             let rail_width = unsafe { std::mem::transmute::<usize, RailFn>(rail)() };
-            return rail_width + RAIL_BORDER;
+            let border = f32::from_bits(BORDER_BITS.load(Ordering::Acquire));
+            return effective_width(true, false, 0.0, rail_width, border);
          }
       }
       let trampoline = WIDTH_TRAMPOLINE.load(Ordering::Acquire);
@@ -131,261 +391,140 @@ mod imp {
          return 0.0;
       }
       // SAFETY: `WIDTH_TRAMPOLINE` is published by `InlineHook::attach_into`
-      // before the hook is active and points to the original function.
-      unsafe { std::mem::transmute::<usize, WidthFn>(trampoline)(ctx, cx) }
+      // before the prologue is patched and points to Discord's original
+      // `SidebarResize::width` function with matching ABI.
+      let real_width = unsafe { std::mem::transmute::<usize, WidthFn>(trampoline)(workspace, app) };
+      effective_width(false, saving, real_width, 0.0, 0.0)
    }
 
-   unsafe extern "C" fn column_detour(ctx: *const c_void, cx: *const c_void) -> f32 {
-      let _guard = LayoutGuard::enter(Layout::Column);
-      let trampoline = COLUMN_TRAMPOLINE.load(Ordering::Acquire);
-      if trampoline == 0 {
-         return 0.0;
-      }
-      // SAFETY: `COLUMN_TRAMPOLINE` is published by `InlineHook::attach_into`
-      // before the hook is active and points to the original function.
-      unsafe { std::mem::transmute::<usize, WidthFn>(trampoline)(ctx, cx) }
-   }
-
-   unsafe extern "C" fn publish_detour(ctx: *const c_void, a: *const c_void, b: *const c_void) {
-      let _guard = LayoutGuard::enter(Layout::Publish);
-      let trampoline = PUBLISH_TRAMPOLINE.load(Ordering::Acquire);
-      if trampoline != 0 {
-         // SAFETY: `PUBLISH_TRAMPOLINE` is published by
-         // `InlineHook::attach_into` before the hook is active and points to
-         // the original function.
-         unsafe { std::mem::transmute::<usize, PublishFn>(trampoline)(ctx, a, b) };
-      }
-   }
-
-   /// Replacement for the inlined `SidebarResize::width` call in
-   /// `Workspace::render` that publishes the sidebar geometry.
-   unsafe extern "C" fn publish_width_detour(ctx: *const c_void, cx: *const c_void) -> f32 {
-      let _guard = LayoutGuard::enter(Layout::Publish);
-      // SAFETY: called with the same two pointer arguments as the original
-      // `SidebarResize::width`; the layout guard only sets thread-local state.
-      unsafe { width_detour(ctx, cx) }
-   }
-
-   /// Stores the verified scanner result and image base for the lazy install.
-   pub(crate) fn init(base_live: usize, sigs: &SidebarCollapseSigs) {
-      let _ = SIGS.set(sigs.clone());
-      BASE_LIVE.store(base_live, Ordering::Release);
-   }
-
-   fn reset_trampolines() {
-      WIDTH_TRAMPOLINE.store(0, Ordering::Release);
-      COLUMN_TRAMPOLINE.store(0, Ordering::Release);
-      PUBLISH_TRAMPOLINE.store(0, Ordering::Release);
-      RAIL_FN.store(0, Ordering::Release);
-   }
-
-   /// Installs the sidebar layout hooks on first use. On failure every hook
-   /// attached so far is dropped, which restores its original bytes.
-   fn install_locked(state: &mut InstallState) -> Result<(), String> {
-      if state.installed.is_some() {
-         return Ok(());
-      }
-      let sigs = SIGS
-         .get()
-         .ok_or_else(|| "sidebar_collapse: not initialized".to_owned())?;
-      let base_live = BASE_LIVE.load(Ordering::Acquire);
-      if base_live == 0 {
-         return Err("sidebar_collapse: missing image base".to_owned());
-      }
-      let width = base_live.wrapping_add(sigs.width_rva as usize);
-      let column = base_live.wrapping_add(sigs.column_rva as usize);
-      let publish = base_live.wrapping_add(sigs.publish_rva as usize);
-      let rail = base_live.wrapping_add(sigs.rail_rva as usize);
-      let call_site = base_live.wrapping_add(sigs.render_call_rva as usize);
-      let gate = base_live.wrapping_add(sigs.gate_rva as usize);
-
-      // The host DLL can sit more than 2 GiB from Discord's text, so a direct
-      // rel32 call patch cannot reach the detour. Place a tiny absolute jump
-      // thunk within 2 GiB of the call site and point the call at it.
-      let mut thunk_code = vec![0xFF, 0x25, 0x00, 0x00, 0x00, 0x00];
-      thunk_code
-         .extend_from_slice(&(publish_width_detour as *const () as usize as u64).to_le_bytes());
-      let thunk = TrampolinePage::from_builder_near(call_site, 64, |_| Ok(thunk_code))
-         .map_err(|e| format!("sidebar_collapse: render thunk failed: {e}"))?;
-      let thunk_va = thunk.as_ptr() as usize;
-      let call_disp = i32::try_from(thunk_va as i64 - (call_site as i64 + 5))
-         .map_err(|_| "sidebar_collapse: render thunk out of range".to_owned())?;
-
-      // SAFETY: `width` is the validated `SidebarResize::width` prologue found
-      // by `phencord-sigscan`, and `width_detour` matches its ABI.
-      let width_hook = match unsafe {
-         InlineHook::attach_into(width, width_detour as *const () as usize, &WIDTH_TRAMPOLINE)
-      } {
-         Ok(hook) => hook,
-         Err(e) => {
-            reset_trampolines();
-            return Err(format!("sidebar_collapse: width hook failed: {e}"));
+   pub(super) fn attach_live(
+      slot: HookSlot,
+      addr: usize,
+      rail_addr: usize,
+      border: f32,
+   ) -> Result<(), HookError> {
+      match slot {
+         HookSlot::EndDrag => {
+            // SAFETY: `addr` is the scanner-verified `end_drag` entry in the
+            // live Discord image and `end_drag_detour` matches its ABI.
+            let hook = unsafe {
+               InlineHook::attach_into(
+                  addr,
+                  end_drag_detour as *const () as usize,
+                  &END_DRAG_TRAMPOLINE,
+               )?
+            };
+            let _ = hook.leak();
+            Ok(())
          },
-      };
-      // SAFETY: `column` is the validated sidebar column prologue found by
-      // `phencord-sigscan`, and `column_detour` matches its ABI.
-      let column_hook = match unsafe {
-         InlineHook::attach_into(
-            column,
-            column_detour as *const () as usize,
-            &COLUMN_TRAMPOLINE,
-         )
-      } {
-         Ok(hook) => hook,
-         Err(e) => {
-            drop(width_hook);
-            reset_trampolines();
-            return Err(format!("sidebar_collapse: column hook failed: {e}"));
+         HookSlot::Width => {
+            RAIL_FN.store(rail_addr, Ordering::Release);
+            BORDER_BITS.store(border.to_bits(), Ordering::Release);
+            // SAFETY: `addr` is the scanner-verified `SidebarResize::width`
+            // entry in the live Discord image, `width_detour` matches its ABI,
+            // and `RAIL_FN` / `BORDER_BITS` were published above.
+            let hook = unsafe {
+               InlineHook::attach_into(addr, width_detour as *const () as usize, &WIDTH_TRAMPOLINE)?
+            };
+            let _ = hook.leak();
+            Ok(())
          },
-      };
-      // SAFETY: `publish` is the validated sidebar publish prologue found by
-      // `phencord-sigscan`, and `publish_detour` matches its ABI.
-      let publish_hook = match unsafe {
-         InlineHook::attach_into(
-            publish,
-            publish_detour as *const () as usize,
-            &PUBLISH_TRAMPOLINE,
-         )
-      } {
-         Ok(hook) => hook,
-         Err(e) => {
-            drop(column_hook);
-            drop(width_hook);
-            reset_trampolines();
-            return Err(format!("sidebar_collapse: publish hook failed: {e}"));
-         },
-      };
-      // SAFETY: `call_site` is the validated `call rel32` in
-      // `Workspace::render` located by `phencord-sigscan`, and the thunk lies
-      // within rel32 reach.
-      if let Err(e) = unsafe { phencord_hook::patch_bytes(call_site + 1, &call_disp.to_le_bytes()) }
-      {
-         drop(publish_hook);
-         drop(column_hook);
-         drop(width_hook);
-         reset_trampolines();
-         return Err(format!("sidebar_collapse: render call patch failed: {e}"));
       }
-
-      RAIL_FN.store(rail, Ordering::Release);
-      state.installed = Some(Installed {
-         _width_hook: width_hook,
-         _column_hook: column_hook,
-         _publish_hook: publish_hook,
-         _render_thunk: thunk,
-         gate,
-         applied: 0,
-      });
-      log::info!("sidebar_collapse: hooks active");
-      Ok(())
    }
+}
 
-   /// Holds or releases the outer sidebar collapse for `plugin_id`. Records
-   /// only the desired state; the gate patch runs in [`flush_pending`] after
-   /// the WASM bridge lock is released.
-   pub(crate) fn set_collapsed(plugin_id: &str, collapsed: bool) -> bool {
-      if !is_configured() {
-         return false;
-      }
-      let changed = {
-         let mut holders = HOLDERS.lock().unwrap_or_else(PoisonError::into_inner);
-         if collapsed {
-            if !holders.iter().any(|id| id == plugin_id) {
-               holders.push(plugin_id.to_owned());
-            }
-         } else {
-            holders.retain(|id| id != plugin_id);
-         }
-         let next = !holders.is_empty();
-         let previous = COLLAPSED.swap(next, Ordering::AcqRel);
-         next != previous
-      };
-      if changed {
+/// Stores the verified scanner result and image base for lazy hook attach.
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+pub(crate) fn init(base_live: usize, sigs: &SidebarCollapseSigs) {
+   let mut state = STATE.lock().unwrap_or_else(PoisonError::into_inner);
+   state.init(base_live, sigs.clone());
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+pub(crate) fn init(_base_live: usize, _sigs: &SidebarCollapseSigs) {}
+
+/// Holds or releases the outer sidebar collapse for an enabled `plugin_id`.
+/// Records only desired state under `BRIDGE`; hook attachment runs in
+/// [`flush_pending`] after `BRIDGE` drops.
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+pub(crate) fn set_collapsed(plugin_id: &str, collapsed: bool) -> bool {
+   let (accepted, mark_dirty) = {
+      let mut state = STATE.lock().unwrap_or_else(PoisonError::into_inner);
+      let res = state.set_collapsed(plugin_id, collapsed);
+      COLLAPSED.store(state.collapsed(), Ordering::Release);
+      if res.1 {
          PENDING.store(true, Ordering::Release);
-         crate::wasm_v2_io::mark_sidebar_collapse_dirty();
       }
-      true
+      res
+   };
+   if mark_dirty {
+      crate::wasm_v2_io::mark_sidebar_collapse_dirty();
    }
+   accepted
+}
 
-   /// Applies the pending gate byte outside the WASM bridge lock. Returns
-   /// `true` when the layout changed and the UI should refresh.
-   pub(crate) fn flush_pending() -> bool {
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+pub(crate) fn set_collapsed(_plugin_id: &str, _collapsed: bool) -> bool {
+   false
+}
+
+/// Applies pending hook attachment outside `BRIDGE`. Returns `true` when the
+/// layout changed and the UI should refresh.
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+pub(crate) fn flush_pending() -> bool {
+   if !PENDING.load(Ordering::Acquire) {
+      return false;
+   }
+   let res = {
+      let mut state = STATE.lock().unwrap_or_else(PoisonError::into_inner);
       if !PENDING.swap(false, Ordering::AcqRel) {
          return false;
       }
-      let desired = if COLLAPSED.load(Ordering::Acquire) {
-         2u8
-      } else {
-         0u8
-      };
-      let mut state = INSTALL.lock().unwrap_or_else(PoisonError::into_inner);
-      if state.failed.is_some() {
-         return false;
+      let res = state.flush_with(hooks::attach_live);
+      COLLAPSED.store(state.collapsed(), Ordering::Release);
+      if res.still_pending {
+         PENDING.store(true, Ordering::Release);
       }
-      if state.installed.is_none() {
-         if let Err(e) = install_locked(&mut state) {
-            log::warn!("{e}");
-            state.failed = Some(e);
-            return false;
-         }
-      }
-      let Some(installed) = state.installed.as_mut() else {
-         return false;
-      };
-      if installed.applied == desired {
-         return false;
-      }
-      // SAFETY: `installed.gate` is the immediate byte of the sidebar handle
-      // gate located by `phencord-sigscan` in the live image.
-      match unsafe { phencord_hook::patch_bytes(installed.gate, &[desired]) } {
-         Ok(_) => {
-            installed.applied = desired;
-            true
-         },
-         Err(e) => {
-            log::debug!("sidebar_collapse: gate patch failed, retry later: {e}");
-            PENDING.store(true, Ordering::Release);
-            false
-         },
-      }
+      res
+   };
+   if let Some((hs, detail)) = res.health {
+      phencord_common::health::set_subsystem("sidebar_collapse", hs, detail);
    }
+   res.need_redraw
+}
 
-   /// Whether a pending gate patch still waits for another try.
-   pub(crate) fn has_pending() -> bool {
-      PENDING.load(Ordering::Acquire)
-   }
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+pub(crate) fn flush_pending() -> bool {
+   false
+}
 
-   /// Releases any sidebar collapse held by `plugin_id`.
-   pub(crate) fn clear_plugin(plugin_id: &str) {
-      let _ = set_collapsed(plugin_id, false);
+/// Whether pending work (such as a `HookError::Busy` retry) awaits another
+/// flush.
+pub(crate) fn has_pending() -> bool {
+   PENDING.load(Ordering::Acquire)
+}
+
+/// Releases any sidebar collapse held by `plugin_id` on disable or revoke
+/// without attaching hooks if none were requested.
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+pub(crate) fn clear_plugin(plugin_id: &str) {
+   let mark_dirty = {
+      let mut state = STATE.lock().unwrap_or_else(PoisonError::into_inner);
+      let dirty = state.clear_plugin(plugin_id);
+      COLLAPSED.store(state.collapsed(), Ordering::Release);
+      if dirty {
+         PENDING.store(true, Ordering::Release);
+      }
+      dirty
+   };
+   if mark_dirty {
+      crate::wasm_v2_io::mark_sidebar_collapse_dirty();
    }
 }
 
-#[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
-mod imp {
-   use phencord_sigscan::SidebarCollapseSigs;
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+pub(crate) fn clear_plugin(_plugin_id: &str) {}
 
-   pub(crate) fn init(_base_live: usize, _sigs: &SidebarCollapseSigs) {}
-
-   pub(crate) fn set_collapsed(_plugin_id: &str, _collapsed: bool) -> bool {
-      false
-   }
-
-   pub(crate) fn flush_pending() -> bool {
-      false
-   }
-
-   pub(crate) fn has_pending() -> bool {
-      false
-   }
-
-   pub(crate) fn clear_plugin(_plugin_id: &str) {}
-}
-
-pub(crate) use imp::{
-   clear_plugin,
-   flush_pending,
-   has_pending,
-   init,
-   set_collapsed,
-};
+#[cfg(test)]
+#[path = "sidebar_collapse_tests.rs"]
+mod tests;
