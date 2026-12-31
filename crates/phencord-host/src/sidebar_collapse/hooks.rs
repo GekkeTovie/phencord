@@ -49,8 +49,11 @@ static PLACES: OnceLock<Places> = OnceLock::new();
 static STATE: Mutex<State> = Mutex::new(State::new());
 /// [`State::is_hidden`] for the thread that draws.
 static IS_HIDDEN: AtomicBool = AtomicBool::new(false);
+/// [`State::is_rail_hidden`] for the thread that draws.
+static RAIL_HIDDEN: AtomicBool = AtomicBool::new(false);
 static WIDTH: AtomicUsize = AtomicUsize::new(0);
 static END_DRAG: AtomicUsize = AtomicUsize::new(0);
+static RAIL: AtomicUsize = AtomicUsize::new(0);
 
 thread_local! {
    /// `end_drag` is running on this thread.
@@ -77,25 +80,59 @@ impl Drop for Saving {
 }
 
 unsafe extern "C-unwind" fn width(workspace: *const c_void, app: *const c_void) -> f32 {
-   width_to_tell(
-      IS_HIDDEN.load(Ordering::Acquire),
-      IS_SAVING.get(),
-      width_without_list,
-      || {
-         let original = WIDTH.load(Ordering::Acquire);
-         // SAFETY: `attach_into` stores the way to the original before anybody
-         // can get here, and the arguments are the caller's own.
-         unsafe { transmute::<usize, WidthFn>(original)(workspace, app) }
-      },
-   )
+   let rail_hidden = RAIL_HIDDEN.load(Ordering::Acquire);
+   let is_hidden = IS_HIDDEN.load(Ordering::Acquire);
+   if IS_SAVING.get() {
+      let original = WIDTH.load(Ordering::Acquire);
+      // SAFETY: `attach_into` stores the way to the original before anybody
+      // can get here, and the arguments are the caller's own.
+      return unsafe { transmute::<usize, WidthFn>(original)(workspace, app) };
+   }
+   if is_hidden && rail_hidden {
+      return 0.0;
+   }
+   width_to_tell(is_hidden, false, width_without_list, || {
+      let original = WIDTH.load(Ordering::Acquire);
+      // SAFETY: as above.
+      let real = unsafe { transmute::<usize, WidthFn>(original)(workspace, app) };
+      if rail_hidden {
+         (real - rail_width()).max(0.0)
+      } else {
+         real
+      }
+   })
+}
+
+fn rail_width() -> f32 {
+   let original = RAIL.load(Ordering::Acquire);
+   let at = if original != 0 {
+      original
+   } else {
+      PLACES.get().map_or(0, |places| places.rail)
+   };
+   if at == 0 {
+      return 0.0;
+   }
+   // SAFETY: the scanner and the hook store a valid rail width function here;
+   // it takes no arguments.
+   unsafe { transmute::<usize, RailFn>(at)() }
 }
 
 fn width_without_list() -> f32 {
-   PLACES.get().map_or(0.0, |places| {
-      // SAFETY: the scanner read in `column` that this function is called
-      // without arguments and what it answers is taken off the width.
-      unsafe { transmute::<usize, RailFn>(places.rail)() + places.border }
-   })
+   PLACES
+      .get()
+      .map_or(0.0, |places| rail_width() + places.border)
+}
+
+/// The server rail width while its column is collapsed.
+unsafe extern "C-unwind" fn rail() -> f32 {
+   if RAIL_HIDDEN.load(Ordering::Acquire) {
+      return 0.0;
+   }
+   let original = RAIL.load(Ordering::Acquire);
+   // SAFETY: `attach_into` stores the way to the original before anybody can
+   // get here.
+   unsafe { transmute::<usize, RailFn>(original)() }
 }
 
 unsafe extern "C-unwind" fn end_drag(workspace: *const c_void, cx: *const c_void) {
@@ -110,6 +147,7 @@ fn attach(target: Target) -> Result<(), HookError> {
    let (at, detour, original) = match target {
       Target::EndDrag => (places.end_drag, end_drag as *const () as usize, &END_DRAG),
       Target::Width => (places.width, width as *const () as usize, &WIDTH),
+      Target::Rail => (places.rail, rail as *const () as usize, &RAIL),
    };
    // SAFETY: the scanner found this function in the running Discord by who
    // calls it and what it does, and the detour has the same arguments and the
@@ -126,6 +164,7 @@ fn state() -> MutexGuard<'static, State> {
 /// something to do.
 fn publish(state: &State) {
    IS_HIDDEN.store(state.is_hidden(), Ordering::Release);
+   RAIL_HIDDEN.store(state.is_rail_hidden(), Ordering::Release);
    if state.has_work() {
       crate::wasm_v2_io::mark_sidebar_collapse_dirty();
    }
@@ -150,6 +189,14 @@ pub(crate) fn init(base: usize, sigs: &SidebarCollapseSigs) {
 pub(crate) fn set_collapsed(plugin: &str, collapsed: bool) -> bool {
    let mut state = state();
    let is_possible = state.set(plugin, collapsed);
+   publish(&state);
+   is_possible
+}
+
+/// Hides the server rail for `plugin`, or shows it again.
+pub(crate) fn set_rail_collapsed(plugin: &str, collapsed: bool) -> bool {
+   let mut state = state();
+   let is_possible = state.set_rail(plugin, collapsed);
    publish(&state);
    is_possible
 }

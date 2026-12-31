@@ -75,6 +75,15 @@ impl HostApiV2 for MockHostV2 {
       self.sidebar_collapsed = collapsed;
       Ok(())
    }
+   fn set_server_list_collapsed(&mut self, collapsed: bool) -> Result<(), HostError> {
+      self.require_v2(GrantV2::UiTapLayout, "set_server_list_collapsed")?;
+      self.server_list_collapse_calls.push(collapsed);
+      if self.server_list_collapse_unavailable {
+         return Err(HostError::Unavailable);
+      }
+      self.server_list_collapsed = collapsed;
+      Ok(())
+   }
    fn set_ui_text_scopes(&mut self, scopes: &[UiTarget]) -> Result<(), HostError> {
       self.require_v2(GrantV2::UiTapText, "set_ui_text_scopes")?;
       self.ui_text_scopes = scopes.to_vec();

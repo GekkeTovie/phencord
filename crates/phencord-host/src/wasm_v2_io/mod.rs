@@ -51,6 +51,7 @@ pub(crate) use backend::{
    request_visible_channel,
    rest_send,
    set_picker_send_policy,
+   set_server_list_collapsed,
    set_sidebar_collapsed,
    set_ui_targets,
    set_ui_text_scopes,

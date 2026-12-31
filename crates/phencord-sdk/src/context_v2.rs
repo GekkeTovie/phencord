@@ -208,6 +208,10 @@ impl UiTapHandle<'_> {
       self.host.set_sidebar_collapsed(collapsed)
    }
 
+   pub fn set_server_list_collapsed(&mut self, collapsed: bool) -> Result<(), HostError> {
+      self.host.set_server_list_collapsed(collapsed)
+   }
+
    pub fn set_ui_text_scopes(&mut self, scopes: &[UiTarget]) -> Result<(), HostError> {
       self.host.set_ui_text_scopes(scopes)
    }

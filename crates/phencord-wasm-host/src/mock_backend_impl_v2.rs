@@ -73,6 +73,17 @@ impl MockHostBackend {
       });
       Ok(())
    }
+   pub(super) fn v2_set_server_list_collapsed(
+      &self,
+      p: &str,
+      collapsed: bool,
+   ) -> Result<(), HostError> {
+      self.with_state_mut(|s| {
+         s.v2.server_list_collapse_calls.push((p.to_owned(), collapsed));
+         s.v2.server_list_collapsed.insert(p.to_owned(), collapsed);
+      });
+      Ok(())
+   }
    pub(super) fn v2_set_ui_text_scopes(&self, p: &str, sc: &[UiTarget]) -> Result<(), HostError> {
       self.with_state_mut(|s| slice_insert(&mut s.v2.ui_text_scopes, p, sc));
       Ok(())

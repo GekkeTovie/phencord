@@ -40,6 +40,9 @@ impl host_ui_tap::Host for StubHost {
    fn set_sidebar_collapsed(&mut self, _collapsed: bool) -> Result<(), wt::HostError> {
       Err(wt::HostError::PermissionDenied)
    }
+   fn set_server_list_collapsed(&mut self, _collapsed: bool) -> Result<(), wt::HostError> {
+      Err(wt::HostError::PermissionDenied)
+   }
    fn set_ui_text_scopes(
       &mut self,
       _scopes: Vec<host_ui_tap::UiTarget>,
