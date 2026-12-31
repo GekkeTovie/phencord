@@ -333,7 +333,15 @@ fn apply_ui_ops(plugin_id: &str, node: &mut UiNode<'_>, ops: Vec<UiOp>) {
    for op in ops {
       match op {
          UiOp::Hide => {
-            let _ = node.hide();
+            match node
+               .id_name()
+               .and_then(crate::panel_motion::Panel::from_element_id)
+            {
+               Some(panel) => crate::panel_motion::request_hide(panel),
+               None => {
+                  let _ = node.hide();
+               },
+            }
          },
          UiOp::RemoveChild(idx) => {
             let _ = node.remove(idx as usize);

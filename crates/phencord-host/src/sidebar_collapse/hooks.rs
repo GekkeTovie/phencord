@@ -10,7 +10,6 @@ use std::{
       OnceLock,
       PoisonError,
       atomic::{
-         AtomicBool,
          AtomicUsize,
          Ordering,
       },
@@ -27,7 +26,11 @@ use phencord_sigscan::SidebarCollapseSigs;
 use super::state::{
    State,
    Target,
-   width_to_tell,
+};
+use crate::panel_motion::{
+   Panel,
+   fraction,
+   set_target,
 };
 
 // All three can panic, and Discord may want to catch that further up.
@@ -47,10 +50,6 @@ struct Places {
 
 static PLACES: OnceLock<Places> = OnceLock::new();
 static STATE: Mutex<State> = Mutex::new(State::new());
-/// [`State::is_hidden`] for the thread that draws.
-static IS_HIDDEN: AtomicBool = AtomicBool::new(false);
-/// [`State::is_rail_hidden`] for the thread that draws.
-static RAIL_HIDDEN: AtomicBool = AtomicBool::new(false);
 static WIDTH: AtomicUsize = AtomicUsize::new(0);
 static END_DRAG: AtomicUsize = AtomicUsize::new(0);
 static RAIL: AtomicUsize = AtomicUsize::new(0);
@@ -80,27 +79,22 @@ impl Drop for Saving {
 }
 
 unsafe extern "C-unwind" fn width(workspace: *const c_void, app: *const c_void) -> f32 {
-   let rail_hidden = RAIL_HIDDEN.load(Ordering::Acquire);
-   let is_hidden = IS_HIDDEN.load(Ordering::Acquire);
+   let original = WIDTH.load(Ordering::Acquire);
+   // SAFETY: `attach_into` stores the way to the original before anybody can
+   // get here, and the arguments are the caller's own.
+   let real = unsafe { transmute::<usize, WidthFn>(original)(workspace, app) };
    if IS_SAVING.get() {
-      let original = WIDTH.load(Ordering::Acquire);
-      // SAFETY: `attach_into` stores the way to the original before anybody
-      // can get here, and the arguments are the caller's own.
-      return unsafe { transmute::<usize, WidthFn>(original)(workspace, app) };
+      return real;
    }
-   if is_hidden && rail_hidden {
-      return 0.0;
+   let list_hidden = fraction(Panel::ChannelList);
+   let rail_hidden = fraction(Panel::ServerList);
+   if list_hidden <= 0.0005 && rail_hidden <= 0.0005 {
+      return real;
    }
-   width_to_tell(is_hidden, false, width_without_list, || {
-      let original = WIDTH.load(Ordering::Acquire);
-      // SAFETY: as above.
-      let real = unsafe { transmute::<usize, WidthFn>(original)(workspace, app) };
-      if rail_hidden {
-         (real - rail_width()).max(0.0)
-      } else {
-         real
-      }
-   })
+   let rail = rail_width();
+   let border = PLACES.get().map_or(0.0, |places| places.border);
+   let list = (real - rail - border).max(0.0);
+   (real - list_hidden * list - rail_hidden * (rail + list_hidden * border)).max(0.0)
 }
 
 fn rail_width() -> f32 {
@@ -118,21 +112,13 @@ fn rail_width() -> f32 {
    unsafe { transmute::<usize, RailFn>(at)() }
 }
 
-fn width_without_list() -> f32 {
-   PLACES
-      .get()
-      .map_or(0.0, |places| rail_width() + places.border)
-}
-
-/// The server rail width while its column is collapsed.
+/// The server rail width while its column slides shut.
 unsafe extern "C-unwind" fn rail() -> f32 {
-   if RAIL_HIDDEN.load(Ordering::Acquire) {
-      return 0.0;
-   }
    let original = RAIL.load(Ordering::Acquire);
    // SAFETY: `attach_into` stores the way to the original before anybody can
    // get here.
-   unsafe { transmute::<usize, RailFn>(original)() }
+   let real = unsafe { transmute::<usize, RailFn>(original)() };
+   (real * (1.0 - fraction(Panel::ServerList))).max(0.0)
 }
 
 unsafe extern "C-unwind" fn end_drag(workspace: *const c_void, cx: *const c_void) {
@@ -163,8 +149,8 @@ fn state() -> MutexGuard<'static, State> {
 /// Tells the thread that draws, and asks for a [`flush`] when there is
 /// something to do.
 fn publish(state: &State) {
-   IS_HIDDEN.store(state.is_hidden(), Ordering::Release);
-   RAIL_HIDDEN.store(state.is_rail_hidden(), Ordering::Release);
+   set_target(Panel::ChannelList, state.is_hidden());
+   set_target(Panel::ServerList, state.is_rail_hidden());
    if state.has_work() {
       crate::wasm_v2_io::mark_sidebar_collapse_dirty();
    }
@@ -254,10 +240,11 @@ mod tests {
 
    #[test]
    fn a_drag_saves_the_real_width_while_the_list_is_hidden() {
-      // Other tests switch plugins on and off, which stores `IS_HIDDEN` anew.
+      // Other tests switch plugins on and off, which snap the motion anew.
       // They wait for this lock.
       let _nobody_else = state();
-      IS_HIDDEN.store(false, Ordering::Release);
+      crate::panel_motion::snap(Panel::ChannelList, false);
+      crate::panel_motion::snap(Panel::ServerList, false);
       WIDTH.store(real_width as *const () as usize, Ordering::Release);
       END_DRAG.store(save as *const () as usize, Ordering::Release);
       let places = Places {
@@ -275,7 +262,7 @@ mod tests {
       let drag = || unsafe { end_drag(nothing, nothing) };
 
       assert_eq!(ask(), 312.5);
-      IS_HIDDEN.store(true, Ordering::Release);
+      crate::panel_motion::snap(Panel::ChannelList, true);
       assert_eq!(ask(), 73.0);
       drag();
       assert_eq!(*SAVED.lock().unwrap(), Some(312.5));
@@ -285,8 +272,14 @@ mod tests {
       END_DRAG.store(panic as *const () as usize, Ordering::Release);
       assert!(std::panic::catch_unwind(drag).is_err());
       assert_eq!(ask(), 73.0);
-      IS_HIDDEN.store(false, Ordering::Release);
+      crate::panel_motion::snap(Panel::ChannelList, false);
       assert_eq!(ask(), 312.5);
+      // Rail and list both collapsed give zero width, as before.
+      crate::panel_motion::snap(Panel::ChannelList, true);
+      crate::panel_motion::snap(Panel::ServerList, true);
+      assert_eq!(ask(), 0.0);
+      crate::panel_motion::snap(Panel::ChannelList, false);
+      crate::panel_motion::snap(Panel::ServerList, false);
    }
 
    /// A plugin that has crashed cannot let go of the list itself.

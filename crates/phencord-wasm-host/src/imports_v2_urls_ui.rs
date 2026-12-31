@@ -107,7 +107,10 @@ impl host_ui_tap::Host for PluginStoreState {
 
    fn set_server_list_collapsed(&mut self, collapsed: bool) -> Result<(), wt::HostError> {
       self
-         .require_grant_v2(GrantV2::UiTapLayout, "host-ui-tap::set-server-list-collapsed")
+         .require_grant_v2(
+            GrantV2::UiTapLayout,
+            "host-ui-tap::set-server-list-collapsed",
+         )
          .map_err(host_error_to_wit)?;
       self
          .backend

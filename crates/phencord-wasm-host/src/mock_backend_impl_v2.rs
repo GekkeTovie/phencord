@@ -79,7 +79,9 @@ impl MockHostBackend {
       collapsed: bool,
    ) -> Result<(), HostError> {
       self.with_state_mut(|s| {
-         s.v2.server_list_collapse_calls.push((p.to_owned(), collapsed));
+         s.v2
+            .server_list_collapse_calls
+            .push((p.to_owned(), collapsed));
          s.v2.server_list_collapsed.insert(p.to_owned(), collapsed);
       });
       Ok(())

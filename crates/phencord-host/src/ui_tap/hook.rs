@@ -19,6 +19,7 @@ use std::{
 };
 
 mod frames;
+mod motion;
 mod reply;
 mod slots;
 mod text_detour;
@@ -276,6 +277,12 @@ unsafe fn before_div_with(
       .flatten();
    if table.is_none() && rules.is_none() && wasm_table.is_none() {
       return false;
+   }
+   if id.is_some_and(|i| i.name == "workspace") {
+      crate::panel_motion::begin_frame();
+   }
+   if let Some(panel) = id.and_then(|i| crate::panel_motion::from_element_id(i.name)) {
+      crate::panel_motion::note_present(panel);
    }
    let is_workspace_root = id.is_some_and(|i| i.name == "workspace");
    STACK.with_borrow(|s| wasm_tap::reset_frame_ops_if_root(s.len(), is_workspace_root));
@@ -575,6 +582,15 @@ unsafe fn before_div_with(
                hits,
                check_within_overflow,
             );
+         }
+      }
+   }
+   if let Some(eid) = id {
+      if let Some(panel) = crate::panel_motion::from_element_id(eid.name) {
+         if !motion::has_ancestor_id(syms, eid.name) {
+            // SAFETY: `inter` is the live Interactivity of `div`, not yet laid
+            // out.
+            unsafe { motion::apply_panel_motion(panel, inter, syms) };
          }
       }
    }

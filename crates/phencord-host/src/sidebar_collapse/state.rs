@@ -15,6 +15,7 @@ use crate::plugin_bus::retry::RETRY_DELAYS_MS;
 
 /// What the hook on `width` answers. Whoever saves the width hears the real
 /// one, or the list would stay narrow without the plugin.
+#[cfg(test)]
 pub(super) fn width_to_tell(
    is_hidden: bool,
    is_saving: bool,
