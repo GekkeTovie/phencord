@@ -327,6 +327,7 @@ impl HostBackend for MockHostBackend {
       set_ui_targets(p: &str, t: &[UiTarget]) -> Result<(), HostError> => v2_set_ui_targets;
       set_sidebar_collapsed(p: &str, collapsed: bool) -> Result<(), HostError> => v2_set_sidebar_collapsed;
       set_server_list_collapsed(p: &str, collapsed: bool) -> Result<(), HostError> => v2_set_server_list_collapsed;
+      set_header_row_native(p: &str, a: Option<&str>, i: u32) -> Result<(), HostError> => v2_set_header_row_native;
       set_ui_text_scopes(p: &str, sc: &[UiTarget]) -> Result<(), HostError> => v2_set_ui_text_scopes;
       notify_view(p: &str, v: u64) -> Result<(), HostError> => v2_notify_view;
       register_menu_contributor(p: &str, k: &[MenuKind]) -> Result<(), HostError> => v2_register_menu_contributor;

@@ -82,6 +82,8 @@ pub struct MockHostV2 {
    pub server_list_collapsed:            bool,
    pub server_list_collapse_calls:       Vec<bool>,
    pub server_list_collapse_unavailable: bool,
+   pub header_row_native:                Option<(String, u32)>,
+   pub header_row_native_calls:          Vec<(Option<String>, u32)>,
 
    pub url_intercept:           bool,
    pub url_confirm_policy:      Option<UrlConfirmPolicy>,
@@ -172,6 +174,7 @@ impl MockHostV2 {
       self.ui_targets.clear();
       self.sidebar_collapsed = false;
       self.server_list_collapsed = false;
+      self.header_row_native = None;
       self.ui_text_scopes.clear();
       self.menu_contributors.clear();
       self.panel_snapshots.clear();
@@ -341,5 +344,22 @@ impl HostApi for MockHostV2 {
             .push("host-ui::request-refresh".to_owned());
          Err(HostError::PermissionDenied)
       }
+   }
+}
+
+pub(super) fn rest_send_grant(route: &RestRoute) -> GrantV2 {
+   match route {
+      RestRoute::GetReactions(_)
+      | RestRoute::GetAuthSessions
+      | RestRoute::GetMessage(_)
+      | RestRoute::GetUser(_)
+      | RestRoute::GetUserProfile(..)
+      | RestRoute::ListFriendInvites => GrantV2::DiscordRestRead,
+      RestRoute::PatchMessageEmbeds(_)
+      | RestRoute::PatchGuildSettings(_)
+      | RestRoute::CreateFriendInvite
+      | RestRoute::RevokeFriendInvite(_)
+      | RestRoute::PutGuildIncidents(..)
+      | RestRoute::GreetChannel(..) => GrantV2::DiscordRestWrite,
    }
 }

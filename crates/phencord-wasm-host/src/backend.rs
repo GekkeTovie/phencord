@@ -250,6 +250,14 @@ pub trait HostBackend: Send + Sync {
    ) -> Result<(), HostError> {
       Err(HostError::Unavailable)
    }
+   fn set_header_row_native(
+      &self,
+      _plugin_id: &str,
+      _automation: Option<&str>,
+      _index: u32,
+   ) -> Result<(), HostError> {
+      Err(HostError::Unavailable)
+   }
    fn set_ui_text_scopes(&self, _plugin_id: &str, _scopes: &[UiTarget]) -> Result<(), HostError> {
       Err(HostError::Unavailable)
    }

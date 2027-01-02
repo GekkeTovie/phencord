@@ -120,6 +120,22 @@ impl host_ui_tap::Host for PluginStoreState {
       Ok(())
    }
 
+   fn set_header_row_native(
+      &mut self,
+      automation: Option<String>,
+      index: u32,
+   ) -> Result<(), wt::HostError> {
+      self
+         .require_grant_v2(GrantV2::UiTapLayout, "host-ui-tap::set-header-row-native")
+         .map_err(host_error_to_wit)?;
+      self
+         .backend
+         .set_header_row_native(&self.plugin_id, automation.as_deref(), index)
+         .map_err(host_error_to_wit)?;
+      self.owned_v2.has_header_row_native = automation.is_some();
+      Ok(())
+   }
+
    fn set_ui_text_scopes(
       &mut self,
       scopes: Vec<host_ui_tap::UiTarget>,

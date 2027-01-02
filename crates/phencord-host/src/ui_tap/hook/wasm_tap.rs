@@ -348,7 +348,15 @@ fn apply_ui_ops(plugin_id: &str, node: &mut UiNode<'_>, ops: Vec<UiOp>) {
          },
          UiOp::PushElement(el) => {
             if let Some(ui) = convert_ui_element(plugin_id, &el) {
-               let _ = node.push(&ui);
+               if let Some(index) =
+                  super::super::adopt::row_insert_for(plugin_id, node.id_name(), &ui)
+               {
+                  if let Some(data) = node.push_capturing(&ui) {
+                     super::super::adopt::register_row(plugin_id, data, index);
+                  }
+               } else {
+                  let _ = node.push(&ui);
+               }
             }
          },
          UiOp::InsertElement(ins) => {

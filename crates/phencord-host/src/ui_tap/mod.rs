@@ -14,8 +14,10 @@
 //! frames, so a change of plugins or of their data needs a full re-layout of
 //! the main window ([`request_refresh`]).
 
+mod adopt;
 mod alloc;
 #[allow(dead_code)] pub(crate) mod anchors;
+pub(crate) use adopt::set_for_plugin as set_header_row_native;
 mod hook;
 mod keep_boxes;
 mod listen;

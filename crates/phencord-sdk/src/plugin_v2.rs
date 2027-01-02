@@ -99,6 +99,13 @@ pub trait HostApiV2: HostApi {
    fn set_server_list_collapsed(&mut self, _collapsed: bool) -> Result<(), HostError> {
       Err(HostError::Unavailable)
    }
+   fn set_header_row_native(
+      &mut self,
+      _automation: Option<&str>,
+      _index: u32,
+   ) -> Result<(), HostError> {
+      Err(HostError::Unavailable)
+   }
    fn set_ui_text_scopes(&mut self, _scopes: &[UiTarget]) -> Result<(), HostError> {
       Err(HostError::Unavailable)
    }

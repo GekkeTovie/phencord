@@ -50,6 +50,7 @@ pub(crate) use backend::{
    request_composer_text,
    request_visible_channel,
    rest_send,
+   set_header_row_native,
    set_picker_send_policy,
    set_server_list_collapsed,
    set_sidebar_collapsed,
